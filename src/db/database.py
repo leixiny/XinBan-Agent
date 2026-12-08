@@ -1,0 +1,267 @@
+"""
+SQLite 数据库封装
+字段统一使用英文 snake_case，展示层在 UI 里做中文映射（参考经验教训：不要在数据层硬改字段名）
+"""
+
+import sqlite3
+from pathlib import Path
+from datetime import datetime, date
+from typing import List, Dict, Optional, Any
+from contextlib import contextmanager
+
+from src.config import get_db_path
+
+
+class Database:
+    """SQLite 数据库管理器"""
+
+    def __init__(self, db_path: Optional[Path] = None):
+        self.db_path = db_path or get_db_path()
+        self._init_schema()
+
+    @contextmanager
+    def _connect(self):
+        """上下文管理器：安全地获取连接"""
+        conn = sqlite3.connect(str(self.db_path))
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    # ==================== 表结构 ====================
+    def _init_schema(self):
+        """初始化数据库表"""
+        with self._connect() as conn:
+            c = conn.cursor()
+
+            # 日程表（日历）
+            c.execute("""
+                CREATE TABLE IF NOT EXISTS calendar_tasks (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title       TEXT NOT NULL,
+                    description TEXT,
+                    start_time  TEXT NOT NULL,    -- ISO 格式: '2026-12-10T09:00'
+                    end_time    TEXT NOT NULL,
+                    priority    TEXT DEFAULT 'medium',  -- high / medium / low
+                    status      TEXT DEFAULT 'pending',  -- pending / done / cancelled
+                    category    TEXT DEFAULT 'general', -- meeting / deadline / travel / general
+                    created_at  TEXT DEFAULT CURRENT_TIMESTAMP,
+                    updated_at  TEXT DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
+            # 待办表
+            c.execute("""
+                CREATE TABLE IF NOT EXISTS todos (
+                    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    content      TEXT NOT NULL,
+                    source_intent TEXT,         -- 原始用户指令（可选）
+                    deadline     TEXT,          -- ISO 格式日期
+                    priority     TEXT DEFAULT 'medium',
+                    status       TEXT DEFAULT 'pending',
+                    category     TEXT DEFAULT 'general', -- report / email / expense / general
+                    depends_on   INTEGER,       -- 依赖的上一个 todo id
+                    result_ref   TEXT,          -- 执行结果引用（如邮件ID、账单ID）
+                    created_at   TEXT DEFAULT CURRENT_TIMESTAMP,
+                    updated_at   TEXT DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (depends_on) REFERENCES todos(id)
+                )
+            """)
+
+            # 邮件草稿表
+            c.execute("""
+                CREATE TABLE IF NOT EXISTS email_drafts (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    to_addr     TEXT NOT NULL,
+                    subject     TEXT NOT NULL,
+                    body        TEXT,
+                    status      TEXT DEFAULT 'draft',  -- draft / sent / discarded
+                    source_task TEXT,                    -- 触发此邮件的原始指令
+                    created_at  TEXT DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
+            # 账单表
+            c.execute("""
+                CREATE TABLE IF NOT EXISTS expenses (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title       TEXT NOT NULL,
+                    amount      REAL NOT NULL,
+                    category    TEXT,                    -- travel / meal / supply / other
+                    date        TEXT NOT NULL,            -- YYYY-MM-DD
+                    invoice_no  TEXT,                     -- 发票号
+                    status      TEXT DEFAULT 'pending_report', -- pending_report / reported / reimbursed
+                    todo_id     INTEGER,                 -- 关联的待办
+                    note        TEXT,
+                    created_at  TEXT DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (todo_id) REFERENCES todos(id)
+                )
+            """)
+
+            # 交互记忆表（用于反思）
+            c.execute("""
+                CREATE TABLE IF NOT EXISTS interactions (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_input  TEXT NOT NULL,
+                    agent_output TEXT,
+                    intent      TEXT,                     -- 解析出的意图
+                    actions     TEXT,                     -- 执行的工具调用（JSON）
+                    success     INTEGER DEFAULT 1,        -- 0=失败 1=成功
+                    feedback    TEXT,                     -- 反思/改进点
+                    created_at  TEXT DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
+    # ==================== 通用 CRUD 辅助 ====================
+    def _execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
+        with self._connect() as conn:
+            return conn.execute(sql, params)
+
+    def _query(self, sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [dict(row) for row in rows]
+
+    # ==================== Calendar ====================
+    def add_calendar_task(self, title: str, start_time: str, end_time: str,
+                          description: str = "", priority: str = "medium",
+                          category: str = "general") -> int:
+        cur = self._execute(
+            "INSERT INTO calendar_tasks (title, description, start_time, end_time, priority, category) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (title, description, start_time, end_time, priority, category)
+        )
+        return cur.lastrowid
+
+    def get_calendar_tasks(self, start_date: Optional[str] = None,
+                           end_date: Optional[str] = None,
+                           status: Optional[str] = None) -> List[Dict]:
+        sql = "SELECT * FROM calendar_tasks WHERE 1=1"
+        params = []
+        if start_date:
+            sql += " AND date(start_time) >= ?"
+            params.append(start_date)
+        if end_date:
+            sql += " AND date(end_time) <= ?"
+            params.append(end_date)
+        if status:
+            sql += " AND status = ?"
+            params.append(status)
+        sql += " ORDER BY start_time ASC"
+        return self._query(sql, tuple(params))
+
+    def update_calendar_task(self, task_id: int, **kwargs):
+        fields = ", ".join(f"{k} = ?" for k in kwargs)
+        values = list(kwargs.values()) + [task_id]
+        self._execute(f"UPDATE calendar_tasks SET {fields}, updated_at = CURRENT_TIMESTAMP WHERE id = ?", values)
+
+    # ==================== Todos ====================
+    def add_todo(self, content: str, deadline: Optional[str] = None,
+                 priority: str = "medium", category: str = "general",
+                 source_intent: Optional[str] = None, depends_on: Optional[int] = None) -> int:
+        cur = self._execute(
+            "INSERT INTO todos (content, deadline, priority, category, source_intent, depends_on) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (content, deadline, priority, category, source_intent, depends_on)
+        )
+        return cur.lastrowid
+
+    def get_todos(self, status: Optional[str] = None,
+                  category: Optional[str] = None,
+                  from_deadline: Optional[str] = None) -> List[Dict]:
+        sql = "SELECT * FROM todos WHERE 1=1"
+        params = []
+        if status:
+            sql += " AND status = ?"
+            params.append(status)
+        if category:
+            sql += " AND category = ?"
+            params.append(category)
+        if from_deadline:
+            sql += " AND deadline >= ?"
+            params.append(from_deadline)
+        sql += " ORDER BY CASE priority WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, deadline ASC"
+        return self._query(sql, tuple(params))
+
+    def update_todo(self, todo_id: int, **kwargs):
+        fields = ", ".join(f"{k} = ?" for k in kwargs)
+        values = list(kwargs.values()) + [todo_id]
+        self._execute(f"UPDATE todos SET {fields}, updated_at = CURRENT_TIMESTAMP WHERE id = ?", values)
+
+    # ==================== Email Drafts ====================
+    def add_email_draft(self, to_addr: str, subject: str, body: str,
+                        source_task: Optional[str] = None) -> int:
+        cur = self._execute(
+            "INSERT INTO email_drafts (to_addr, subject, body, source_task) VALUES (?, ?, ?, ?)",
+            (to_addr, subject, body, source_task)
+        )
+        return cur.lastrowid
+
+    def get_email_drafts(self, status: Optional[str] = None) -> List[Dict]:
+        sql = "SELECT * FROM email_drafts WHERE 1=1"
+        params = []
+        if status:
+            sql += " AND status = ?"
+            params.append(status)
+        sql += " ORDER BY created_at DESC"
+        return self._query(sql, tuple(params))
+
+    # ==================== Expenses ====================
+    def add_expense(self, title: str, amount: float, date: str,
+                    category: str = "other", invoice_no: Optional[str] = None,
+                    todo_id: Optional[int] = None, note: str = "") -> int:
+        cur = self._execute(
+            "INSERT INTO expenses (title, amount, date, category, invoice_no, todo_id, note) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (title, amount, date, category, invoice_no, todo_id, note)
+        )
+        return cur.lastrowid
+
+    def get_expenses(self, status: Optional[str] = None,
+                     from_date: Optional[str] = None,
+                     to_date: Optional[str] = None) -> List[Dict]:
+        sql = "SELECT * FROM expenses WHERE 1=1"
+        params = []
+        if status:
+            sql += " AND status = ?"
+            params.append(status)
+        if from_date:
+            sql += " AND date >= ?"
+            params.append(from_date)
+        if to_date:
+            sql += " AND date <= ?"
+            params.append(to_date)
+        sql += " ORDER BY date DESC"
+        return self._query(sql, tuple(params))
+
+    # ==================== Interactions (Memory) ====================
+    def log_interaction(self, user_input: str, agent_output: str,
+                        intent: str = "", actions: str = "",
+                        success: bool = True, feedback: str = "") -> int:
+        cur = self._execute(
+            "INSERT INTO interactions (user_input, agent_output, intent, actions, success, feedback) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (user_input, agent_output, intent, actions, 1 if success else 0, feedback)
+        )
+        return cur.lastrowid
+
+    def get_recent_interactions(self, limit: int = 20) -> List[Dict]:
+        return self._query(
+            "SELECT * FROM interactions ORDER BY created_at DESC LIMIT ?",
+            (limit,)
+        )
+
+
+def init_db():
+    """公开入口：初始化数据库"""
+    db = Database()
+    # 验证表已创建
+    db._query("SELECT name FROM sqlite_master WHERE type='table'")
+    print(f"✅ 数据库初始化完成: {db.db_path}")
+    return db

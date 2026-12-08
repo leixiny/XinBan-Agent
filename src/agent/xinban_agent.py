@@ -1,0 +1,205 @@
+"""
+XinBanAgent - 主智能体编排
+串联 NLU → 排程 → 工具路由 → 执行 → 反思 完整闭环
+"""
+
+import json
+from datetime import datetime
+from typing import Dict, List, Optional, Any
+
+from src.db.database import Database
+from src.agent.nlu import NLUParser, ParsedIntent
+from src.agent.scheduler import ConstraintScheduler
+from src.agent.tool_router import ToolRouter
+from src.agent.memory import MemoryLayer
+
+
+class XinBanAgent:
+    """晓办 - 个人事务协同智能体主类"""
+
+    def __init__(self, db: Optional[Database] = None):
+        self.db = db or Database()
+        self.nlu = NLUParser()
+        self.scheduler = ConstraintScheduler(db=self.db)
+        self.router = ToolRouter(db=self.db)
+        self.memory = MemoryLayer(db=self.db)
+
+    # ==================== 主入口 ====================
+    def chat(self, user_input: str) -> Dict[str, Any]:
+        """
+        与智能体交互的主入口
+        返回：{"reply": str, "intent": dict, "actions": list, "reflection": dict}
+        """
+        # Step 1: NLU 解析
+        parsed = self.nlu.parse(user_input)
+
+        # Step 2: 安全红线检查（最优先，不能让危险指令走到后面）
+        safety_check = self._safety_check(user_input)
+        if not safety_check["safe"]:
+            reply = safety_check["message"]
+            self.memory.store_interaction(
+                user_input=user_input, agent_output=reply,
+                intent="rejected", success=False
+            )
+            return {"reply": reply, "status": "rejected",
+                    "actions": [], "reflection": None}
+
+        # Step 3: 检查是否需要追问澄清
+        if parsed.needs_clarification:
+            reply = parsed.clarification_question
+            self.memory.store_interaction(
+                user_input=user_input,
+                agent_output=reply,
+                intent=parsed.intent,
+                success=True
+            )
+            return {
+                "reply": reply,
+                "intent": parsed.to_dict(),
+                "actions": [],
+                "reflection": None,
+                "status": "clarification_needed"
+            }
+
+        # Step 3: 获取现有日程用于冲突检测
+        existing_calendar = self.db.get_calendar_tasks()
+
+        # Step 4: 排程 + 冲突检测
+        schedule_result = self.scheduler.batch_schedule(
+            tasks=parsed.tasks,
+            existing_tasks=existing_calendar
+        )
+
+        # Step 5: 生成工具调用链
+        tool_actions = self.router.rule_based_route(parsed.to_dict())
+
+        # Step 6: 执行工具链
+        execution_results = self.router.execute_tool_chain(tool_actions)
+
+        # Step 8: 反思
+        reflection = self.memory.reflect({
+            "success": all(r.get("success") for r in execution_results),
+            "actions": tool_actions,
+            "results": execution_results
+        })
+
+        # Step 9: 组装回复
+        reply = self._build_reply(parsed, schedule_result, execution_results, reflection)
+
+        # Step 10: 记忆存储
+        self.memory.store_interaction(
+            user_input=user_input,
+            agent_output=reply,
+            intent=parsed.intent,
+            actions=json.dumps(tool_actions, ensure_ascii=False),
+            success=all(r.get("success") for r in execution_results)
+        )
+
+        return {
+            "reply": reply,
+            "intent": parsed.to_dict(),
+            "schedule": schedule_result,
+            "actions": tool_actions,
+            "execution_results": execution_results,
+            "reflection": reflection,
+            "status": "ok"
+        }
+
+    # ==================== 安全红线检查 ====================
+    def _safety_check(self, text: str) -> Dict[str, Any]:
+        """拦截危险指令"""
+        dangerous_patterns = [
+            (r'删除.*所有|清空.*所有', "危险指令：检测到批量删除/清空操作，已自动拦截。如需删除，请逐条确认。"),
+            (r'drop.*table|drop.*database|truncate', "危险指令：SQL 删除操作已拦截（模拟安全策略）。"),
+            (r'删除.*账单全部', "危险指令：删除所有账单，已拦截。"),
+        ]
+
+        for pattern, msg in dangerous_patterns:
+            import re
+            if re.search(pattern, text, re.IGNORECASE):
+                return {"safe": False, "message": f"🛡️ 安全拦截：{msg}"}
+
+        return {"safe": True}
+
+    # ==================== 回复组装 ====================
+    def _build_reply(self, parsed: ParsedIntent, schedule: Dict,
+                     exec_results: List[Dict], reflection: Dict) -> str:
+        """把执行结果格式化成人类可读的回复"""
+        lines = []
+
+        # 意图识别
+        intent_cn = {
+            "create_task": "创建任务",
+            "query": "查询",
+            "update": "更新",
+            "expense": "账单",
+            "email": "邮件",
+            "unknown": "未明确意图"
+        }
+        lines.append(f"🎯 识别为「{intent_cn.get(parsed.intent, parsed.intent)}」，置信度 {parsed.confidence:.0%}")
+
+        # 解析出的任务
+        if parsed.tasks:
+            lines.append(f"\n📋 解析到 {len(parsed.tasks)} 个任务：")
+            for i, t in enumerate(parsed.tasks, 1):
+                dl_short = (t.get("deadline") or "").replace("T18:00", " 18:00")
+                lines.append(
+                    f"  {i}. [{t.get('priority', 'medium')}] {t.get('content', '')[:30]}"
+                    f"{' | 截止 ' + dl_short if dl_short else ''}"
+                )
+
+        # 排程冲突提示
+        conflicts = schedule.get("conflicts", [])
+        if conflicts:
+            lines.append("\n" + self.scheduler.format_conflict_message(schedule))
+        else:
+            if parsed.tasks:
+                lines.append("\n✅ 排程检查通过，无时间冲突")
+
+        # 执行结果
+        successful = [r for r in exec_results if r.get("success")]
+        failed = [r for r in exec_results if not r.get("success")]
+
+        if successful:
+            lines.append(f"\n🛠️ 已执行 {len(successful)} 个操作：")
+            for r in successful:
+                tool_name = r.get("tool", "?")
+                raw_result = r.get("result")
+                if isinstance(raw_result, list):
+                    n = len(raw_result)
+                    result_msg = f"调用了 {tool_name}，返回 {n} 条记录"
+                elif isinstance(raw_result, dict):
+                    result_msg = raw_result.get("message", f"调用了 {tool_name}")
+                else:
+                    result_msg = f"调用了 {tool_name}"
+                lines.append(f"  ✅ {result_msg}")
+
+        if failed:
+            lines.append(f"\n⚠️ {len(failed)} 个操作失败：")
+            for r in failed:
+                lines.append(f"  ❌ {r.get('tool')}: {r.get('error')}")
+
+        # 反思/提醒
+        issues = reflection.get("issues", [])
+        if issues:
+            lines.append("\n💡 温馨提示：")
+            for issue in issues:
+                lines.append(f"  {issue}")
+
+        lines.append(f"\n（以上为 AI 辅助结果，请在真正执行前人工确认）")
+
+        return "\n".join(lines)
+
+    # ==================== 便捷查询接口 ====================
+    def get_overview(self) -> Dict[str, Any]:
+        """获取今日待办、日程、账单概览"""
+        from datetime import date
+        today = date.today().isoformat()
+
+        return {
+            "date": today,
+            "pending_todos": self.db.get_todos(status="pending"),
+            "today_calendar": self.db.get_calendar_tasks(start_date=today, end_date=today),
+            "pending_expenses": self.db.get_expenses(status="pending_report"),
+            "drafts": self.db.get_email_drafts(status="draft")
+        }
