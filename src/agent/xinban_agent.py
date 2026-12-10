@@ -13,6 +13,7 @@ from src.agent.scheduler import ConstraintScheduler
 from src.agent.tool_router import ToolRouter
 from src.agent.memory import MemoryLayer
 from src.agent.llm_agent import LLMAgent
+from src.agent.attachment import build_context, to_data_url
 from src.llm.client import LLMClient
 
 
@@ -42,11 +43,38 @@ class XinBanAgent:
         return "llm" if self.llm_agent is not None else "rule"
 
     # ==================== 主入口 ====================
-    def chat(self, user_input: str) -> Dict[str, Any]:
+    def chat(self, user_input: str,
+             attachments: Optional[List[Any]] = None) -> Dict[str, Any]:
         """
         与智能体交互的主入口
+
+        attachments: 已解析的 Attachment 列表（见 src/agent/attachment.py）
         返回：{"reply": str, "intent": dict, "actions": list, "reflection": dict}
         """
+        attachments = attachments or []
+        attachment_context = build_context(attachments)
+        images = [
+            {"name": a.name, "data_url": to_data_url(a)}
+            for a in attachments if a.kind == "image"
+        ]
+
+        # 只有附件、没有文字指令 → 先问清意图
+        if not user_input.strip() and attachments:
+            names = "、".join(a.name for a in attachments)
+            reply = (
+                f"📎 已收到附件：{names}\n\n"
+                "请说明需要我做什么，例如：\n"
+                "- 识别这张发票并登记报销\n"
+                "- 把这份 PDF 的要求整理成待办\n"
+                "- 读一下这份表格，告诉我哪些账单还没报销"
+            )
+            self.memory.store_interaction(
+                user_input=f"[附件] {names}", agent_output=reply,
+                intent="attachment_only", success=True
+            )
+            return {"reply": reply, "status": "clarification_needed",
+                    "actions": [], "reflection": None, "mode": self.mode}
+
         # Step 1: 安全红线检查（最优先，不能让危险指令走到后面）
         safety_check = self._safety_check(user_input)
         if not safety_check["safe"]:
@@ -65,6 +93,8 @@ class XinBanAgent:
                     user_input,
                     history=self.history,
                     context=self._context_snapshot(),
+                    attachment_context=attachment_context,
+                    images=images,
                 )
                 reply = llm_result["reply"]
                 self._append_history(user_input, reply)
@@ -91,6 +121,13 @@ class XinBanAgent:
         # Step 4: 检查是否需要追问澄清
         if parsed.needs_clarification:
             reply = parsed.clarification_question
+            if attachments:
+                names = "、".join(a.name for a in attachments)
+                reply = (
+                    f"📎 已收到附件：{names}\n"
+                    "当前为规则模式，无法理解附件内容；配置大模型 API Key 后可自动解析。\n\n"
+                    + reply
+                )
             self.memory.store_interaction(
                 user_input=user_input,
                 agent_output=reply,
@@ -102,7 +139,8 @@ class XinBanAgent:
                 "intent": parsed.to_dict(),
                 "actions": [],
                 "reflection": None,
-                "status": "clarification_needed"
+                "status": "clarification_needed",
+                "mode": self.mode
             }
 
         # Step 3: 获取现有日程用于冲突检测
@@ -129,6 +167,14 @@ class XinBanAgent:
 
         # Step 9: 组装回复
         reply = self._build_reply(parsed, schedule_result, execution_results, reflection)
+
+        # 规则模式无法理解附件内容，如实告知用户
+        if attachments:
+            names = "、".join(a.name for a in attachments)
+            reply = (
+                f"📎 已收到附件：{names}\n"
+                "当前为规则模式，无法理解附件内容；配置大模型 API Key 后可自动解析。\n\n" + reply
+            )
 
         # Step 10: 记忆存储
         self.memory.store_interaction(

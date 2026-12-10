@@ -22,6 +22,7 @@ from datetime import datetime, timedelta
 import pandas as pd
 import streamlit as st
 
+from src.agent.attachment import SUPPORTED_EXTS, parse_attachment
 from src.agent.xinban_agent import XinBanAgent
 from src.config import APP_NAME, APP_VERSION
 from src.db.database import init_db
@@ -130,19 +131,49 @@ def render_chat():
 
     for msg in st.session_state.chat_history:
         with st.chat_message(msg["role"]):
+            for att in msg.get("attachments", []):
+                if att.get("kind") == "image" and att.get("data"):
+                    st.image(att["data"], caption=att["name"], width=320)
+                elif att.get("error"):
+                    st.error(f"📎 {att['name']}：{att['error']}")
+                else:
+                    st.caption(f"📎 {att['name']}（{att.get('kind')}，{att.get('size', 0) // 1024} KB）")
             st.markdown(msg["content"])
             if msg["role"] == "assistant" and msg.get("raw"):
                 _render_trace(msg["raw"])
 
-    if prompt := st.chat_input("告诉我你想安排什么…… 例如：下周三前报销"):
-        _send(prompt)
+    chat_value = st.chat_input(
+        "输入指令，或粘贴/拖入文件与图片…… 例如：识别这张发票并登记报销",
+        accept_file=True,
+        file_type=sorted(ext.lstrip(".") for ext in SUPPORTED_EXTS),
+    )
+    if chat_value:
+        _send(chat_value.text or "", chat_value.files or [])
 
 
-def _send(text: str):
-    """发送一条消息并刷新界面"""
-    st.session_state.chat_history.append({"role": "user", "content": text})
+def _send(text: str, files=None):
+    """发送一条消息（可带附件）并刷新界面"""
+    attachments = [
+        parse_attachment(f.name, f.getvalue(), getattr(f, "type", "") or "")
+        for f in (files or [])
+    ]
+
+    display_atts = []
+    for att in attachments:
+        meta = att.to_meta()
+        if att.kind == "image":
+            meta["data"] = att.data
+        display_atts.append(meta)
+
+    st.session_state.chat_history.append({
+        "role": "user",
+        "content": text or "（仅附件）",
+        "attachments": display_atts,
+    })
+
     with st.spinner("思考中……"):
-        result = agent.chat(text)
+        result = agent.chat(text, attachments)
+
     st.session_state.chat_history.append(
         {"role": "assistant", "content": result["reply"], "raw": result}
     )

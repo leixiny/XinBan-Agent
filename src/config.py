@@ -21,6 +21,7 @@ LLM_CONFIG = {
     "temperature": float(os.getenv("LLM_TEMPERATURE", "0.3")),
     "timeout": float(os.getenv("LLM_TIMEOUT", "60")),
     "enabled": os.getenv("LLM_ENABLED", "true").lower() in ("1", "true", "yes"),
+    "vision": os.getenv("LLM_VISION", "false").lower() in ("1", "true", "yes"),
 }
 
 # ===== 数据库 =====

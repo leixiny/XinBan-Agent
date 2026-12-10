@@ -38,6 +38,8 @@ class LLMAgent:
         user_input: str,
         history: Optional[List[Dict[str, str]]] = None,
         context: Optional[str] = None,
+        attachment_context: Optional[str] = None,
+        images: Optional[List[Dict[str, str]]] = None,
     ) -> Dict[str, Any]:
         """
         执行一次完整的智能体循环
@@ -57,7 +59,9 @@ class LLMAgent:
         if history:
             messages.extend(history[-self.MAX_HISTORY_TURNS * 2:])
 
-        messages.append({"role": "user", "content": user_input})
+        messages.append({"role": "user", "content": self._build_user_content(
+            user_input, attachment_context, images
+        )})
 
         tools = self.router.get_all_tool_definitions()
         executed: List[Dict[str, Any]] = []
@@ -113,6 +117,28 @@ class LLMAgent:
         }
 
     # ==================== 提示词 ====================
+    def _build_user_content(
+        self,
+        user_input: str,
+        attachment_context: Optional[str],
+        images: Optional[List[Dict[str, str]]],
+    ) -> Any:
+        """组装用户消息：纯文本，或（开启视觉时）文本 + 图片的 content 数组"""
+        text = user_input or ""
+        if attachment_context:
+            text = f"{text}\n\n【用户上传的附件内容】\n{attachment_context}".strip()
+
+        vision = bool(self.client.config.get("vision")) and images
+        if not vision:
+            return text
+
+        content: List[Dict[str, Any]] = [{"type": "text", "text": text}]
+        for img in images or []:
+            url = img.get("data_url")
+            if url:
+                content.append({"type": "image_url", "image_url": {"url": url}})
+        return content
+
     def _build_system_prompt(self, context: Optional[str]) -> str:
         now = datetime.now()
         weekday = "一二三四五六日"[now.weekday()]
@@ -129,6 +155,7 @@ class LLMAgent:
             "3. 需要多步操作时按依赖顺序调用工具，前一步结果作为后一步依据",
             "4. 涉及删除、批量修改、清空等危险操作时，先说明影响并要求用户确认",
             "5. 回复使用简洁中文，列出你实际做了什么，结尾提示用户复核",
+            "6. 用户可能随消息上传附件，附件内容以【用户上传的附件内容】标注；若附件是报销单/发票，优先提取金额、日期、发票号再登记",
         ]
 
         if context:
