@@ -12,6 +12,8 @@ from src.agent.nlu import NLUParser, ParsedIntent
 from src.agent.scheduler import ConstraintScheduler
 from src.agent.tool_router import ToolRouter
 from src.agent.memory import MemoryLayer
+from src.agent.llm_agent import LLMAgent
+from src.llm.client import LLMClient
 
 
 class XinBanAgent:
@@ -24,16 +26,28 @@ class XinBanAgent:
         self.router = ToolRouter(db=self.db)
         self.memory = MemoryLayer(db=self.db)
 
+        # LLM 路径（未配置 Key 时自动降级为规则模式）
+        self.llm_client = LLMClient()
+        self.llm_agent = (
+            LLMAgent(self.router, self.llm_client, safety_check=self._safety_check)
+            if self.llm_client.available
+            else None
+        )
+        self.history: List[Dict[str, str]] = []
+        self.last_llm_error: Optional[str] = None
+
+    # ==================== 运行模式 ====================
+    @property
+    def mode(self) -> str:
+        return "llm" if self.llm_agent is not None else "rule"
+
     # ==================== 主入口 ====================
     def chat(self, user_input: str) -> Dict[str, Any]:
         """
         与智能体交互的主入口
         返回：{"reply": str, "intent": dict, "actions": list, "reflection": dict}
         """
-        # Step 1: NLU 解析
-        parsed = self.nlu.parse(user_input)
-
-        # Step 2: 安全红线检查（最优先，不能让危险指令走到后面）
+        # Step 1: 安全红线检查（最优先，不能让危险指令走到后面）
         safety_check = self._safety_check(user_input)
         if not safety_check["safe"]:
             reply = safety_check["message"]
@@ -42,9 +56,39 @@ class XinBanAgent:
                 intent="rejected", success=False
             )
             return {"reply": reply, "status": "rejected",
-                    "actions": [], "reflection": None}
+                    "actions": [], "reflection": None, "mode": self.mode}
 
-        # Step 3: 检查是否需要追问澄清
+        # Step 2: 优先走 LLM 路径；失败则自动降级到规则路径
+        if self.llm_agent is not None:
+            try:
+                llm_result = self.llm_agent.run(
+                    user_input,
+                    history=self.history,
+                    context=self._context_snapshot(),
+                )
+                reply = llm_result["reply"]
+                self._append_history(user_input, reply)
+                self.memory.store_interaction(
+                    user_input=user_input,
+                    agent_output=reply,
+                    intent="llm",
+                    actions=json.dumps(llm_result["tool_calls"], ensure_ascii=False, default=str),
+                    success=all(a.get("success") for a in llm_result["tool_calls"]),
+                )
+                return {
+                    "reply": reply,
+                    "status": "ok",
+                    "mode": "llm",
+                    "actions": llm_result["tool_calls"],
+                    "steps": llm_result["steps"],
+                }
+            except Exception as exc:  # noqa: BLE001
+                self.last_llm_error = str(exc)
+
+        # Step 3: 规则路径 —— NLU 解析
+        parsed = self.nlu.parse(user_input)
+
+        # Step 4: 检查是否需要追问澄清
         if parsed.needs_clarification:
             reply = parsed.clarification_question
             self.memory.store_interaction(
@@ -102,8 +146,45 @@ class XinBanAgent:
             "actions": tool_actions,
             "execution_results": execution_results,
             "reflection": reflection,
-            "status": "ok"
+            "status": "ok",
+            "mode": "rule"
         }
+
+    # ==================== LLM 辅助 ====================
+    def _context_snapshot(self) -> str:
+        """给大模型的当前数据快照，避免模型凭空猜测已有任务"""
+        try:
+            overview = self.get_overview()
+        except Exception:  # noqa: BLE001
+            return ""
+
+        lines = [f"今天：{overview['date']}"]
+
+        todos = overview["pending_todos"][:5]
+        if todos:
+            lines.append(f"未完成待办 {len(overview['pending_todos'])} 条（前 5 条）：")
+            for t in todos:
+                lines.append(f"  #{t['id']} {t['content']}（截止 {t.get('deadline') or '未设置'}，{t.get('priority')}）")
+        else:
+            lines.append("未完成待办：无")
+
+        events = overview["today_calendar"]
+        if events:
+            lines.append(f"今日日程 {len(events)} 项：")
+            for e in events[:5]:
+                lines.append(f"  {e.get('start_time')} - {e.get('end_time')} {e.get('title')}")
+
+        lines.append(f"待报销账单：{len(overview['pending_expenses'])} 条")
+        lines.append(f"待发送邮件草稿：{len(overview['drafts'])} 封")
+
+        return "\n".join(lines)
+
+    def _append_history(self, user_input: str, reply: str) -> None:
+        self.history.append({"role": "user", "content": user_input})
+        self.history.append({"role": "assistant", "content": reply})
+        limit = LLMAgent.MAX_HISTORY_TURNS * 2
+        if len(self.history) > limit:
+            self.history = self.history[-limit:]
 
     # ==================== 安全红线检查 ====================
     def _safety_check(self, text: str) -> Dict[str, Any]:

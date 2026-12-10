@@ -19,6 +19,8 @@ LLM_CONFIG = {
     "base_url": os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1"),
     "model": os.getenv("LLM_MODEL", "deepseek-chat"),
     "temperature": float(os.getenv("LLM_TEMPERATURE", "0.3")),
+    "timeout": float(os.getenv("LLM_TIMEOUT", "60")),
+    "enabled": os.getenv("LLM_ENABLED", "true").lower() in ("1", "true", "yes"),
 }
 
 # ===== 数据库 =====
