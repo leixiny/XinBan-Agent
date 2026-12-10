@@ -1,68 +1,78 @@
 """
-Streamlit 前端 - 晓办 XinBan-Agent 交互界面
-字段保持英文 snake_case（与数据库一致），展示层做中文映射（经验教训）
+Streamlit 前端 - 晓办 XinBan-Agent
+
+页面框架（左侧导航）：
+1. 💬 智能助手   —— 自然语言对话，展示执行追踪
+2. 📊 事务看板   —— 待办/日程/账单/邮件 四类事务管理
+3. ⚠️ 冲突协商   —— 手动检测时间冲突并给出候选时段
+4. 📈 实验评估   —— 批量跑测试用例，导出结果（对应说明书第六章）
+5. ⚙️ 运行状态   —— 模型模式、工具清单、数据统计
+
+字段保持英文 snake_case（与数据库一致），展示层做中文映射
 """
 
 import sys
 from pathlib import Path
 
-# 确保项目根目录在 sys.path 中
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-import streamlit as st
+from datetime import datetime, timedelta
+
 import pandas as pd
-from datetime import datetime
+import streamlit as st
 
 from src.agent.xinban_agent import XinBanAgent
+from src.config import APP_NAME, APP_VERSION
 from src.db.database import init_db
 
-# ==================== 中文映射表（展示层专用）====================
+# ==================== 中文映射（仅展示层）====================
 PRIORITY_CN = {"high": "高 🔴", "medium": "中 🟡", "low": "低 🟢"}
-STATUS_CN = {"pending": "待办", "done": "已完成", "cancelled": "已取消", "draft": "草稿"}
+STATUS_CN = {
+    "pending": "待办", "done": "已完成", "cancelled": "已取消",
+    "draft": "草稿", "sent": "已发送", "pending_report": "待报销",
+    "reported": "已报销",
+}
 CATEGORY_CN = {
     "general": "通用", "report": "报告/论文", "email": "邮件",
-    "expense": "报销/账单", "meeting": "会议", "deadline": "截止"
+    "expense": "报销/账单", "meeting": "会议", "deadline": "截止",
 }
 
-PRIORITY_COLOR = {"high": "🔴", "medium": "🟡", "low": "🟢"}
+RENAME_MAP = {
+    "id": "ID", "title": "标题", "content": "内容", "description": "描述",
+    "start_time": "开始", "end_time": "结束", "deadline": "截止时间",
+    "priority": "优先级", "status": "状态", "category": "类别",
+    "source_intent": "来源意图", "created_at": "创建时间",
+    "to_addr": "收件人", "subject": "主题", "body": "正文",
+    "amount": "金额", "date": "消费日期", "invoice_no": "发票号", "note": "备注",
+    "user_input": "用户输入", "agent_output": "智能体回复",
+    "actions": "工具调用", "success": "是否成功", "intent": "意图",
+}
 
 
 def to_display(df: pd.DataFrame) -> pd.DataFrame:
-    """把英文字段 DataFrame 转换为中文展示 DataFrame"""
-    if df.empty:
+    """英文字段 DataFrame → 中文展示 DataFrame"""
+    if df is None or df.empty:
         return df
-    rename_map = {
-        "id": "ID",
-        "title": "标题", "content": "内容",
-        "description": "描述",
-        "start_time": "开始", "end_time": "结束",
-        "deadline": "截止时间",
-        "priority": "优先级", "status": "状态",
-        "category": "类别",
-        "source_intent": "来源意图",
-        "created_at": "创建时间", "updated_at": "更新时间",
-        "to_addr": "收件人", "subject": "主题",
-        "body": "正文",
-        "amount": "金额", "date": "消费日期",
-        "invoice_no": "发票号", "note": "备注"
-    }
-    df = df.rename(columns=rename_map)
-    # 映射枚举值
+    df = df.rename(columns=RENAME_MAP)
     for col, mapping in [("优先级", PRIORITY_CN), ("状态", STATUS_CN), ("类别", CATEGORY_CN)]:
         if col in df.columns:
             df[col] = df[col].map(lambda x: mapping.get(x, x))
     return df
 
 
-# ==================== 页面配置 ====================
-st.set_page_config(
-    page_title="晓办 XinBan-Agent",
-    page_icon="🧠",
-    layout="wide"
-)
+def show_table(df: pd.DataFrame, cols, empty_hint: str):
+    """统一风格的数据表展示，空数据时给友好提示"""
+    if df is None or df.empty:
+        st.info(empty_hint)
+        return
+    exist = [c for c in cols if c in df.columns]
+    st.dataframe(to_display(df[exist]), width="stretch", hide_index=True)
 
-# 初始化（只做一次）
+
+# ==================== 页面配置与状态 ====================
+st.set_page_config(page_title=APP_NAME, page_icon="🧠", layout="wide")
+
 if "agent" not in st.session_state:
     st.session_state.agent = XinBanAgent(db=init_db())
 if "chat_history" not in st.session_state:
@@ -71,110 +81,329 @@ if "chat_history" not in st.session_state:
 agent: XinBanAgent = st.session_state.agent
 
 
-# ==================== 侧边栏：概览 ====================
+# ==================== 侧边栏 ====================
 with st.sidebar:
-    st.header("🧠 晓办 · XinBan-Agent")
-    st.caption(f"个人事务协同智能体  \nAI Agent 课程大作业")
-    st.divider()
+    st.title("🧠 晓办")
+    st.caption(f"个人事务协同智能体 v{APP_VERSION}")
+
+    mode_label = "🤖 大模型模式" if agent.mode == "llm" else "⚙️ 规则模式"
+    st.success(f"当前：{mode_label}") if agent.mode == "llm" else st.warning(f"当前：{mode_label}")
 
     overview = agent.get_overview()
-
-    st.subheader("📋 待办清单")
-    todos_df = pd.DataFrame(overview["pending_todos"])
-    if not todos_df.empty:
-        st.dataframe(to_display(todos_df[["id", "content", "deadline", "priority", "category"]]),
-                     use_container_width=True, hide_index=True)
-    else:
-        st.info("暂无待办 ✨")
+    c1, c2 = st.columns(2)
+    c1.metric("待办", len(overview["pending_todos"]))
+    c2.metric("今日日程", len(overview["today_calendar"]))
+    c1.metric("待报销", len(overview["pending_expenses"]))
+    c2.metric("邮件草稿", len(overview["drafts"]))
 
     st.divider()
-    st.subheader("📅 今日日程")
-    cal_df = pd.DataFrame(overview["today_calendar"])
-    if not cal_df.empty:
-        st.dataframe(to_display(cal_df[["id", "title", "start_time", "end_time", "priority"]]),
-                     use_container_width=True, hide_index=True)
-    else:
-        st.info("今天没有日程 🗓️")
+    page = st.radio(
+        "功能导航",
+        ["💬 智能助手", "📊 事务看板", "⚠️ 冲突协商", "📈 实验评估", "⚙️ 运行状态"],
+        label_visibility="collapsed",
+    )
 
     st.divider()
-    st.subheader("💰 待报销")
-    exp_df = pd.DataFrame(overview["pending_expenses"])
-    if not exp_df.empty:
-        st.dataframe(to_display(exp_df[["id", "title", "amount", "date", "invoice_no"]]),
-                     use_container_width=True, hide_index=True)
-    else:
-        st.info("没有待报销的账单")
+    if st.button("🔄 刷新数据", width="stretch"):
+        st.rerun()
 
 
-# ==================== 主区：聊天界面 ====================
-st.title("🧠 晓办 · 个人事务协同智能体")
-st.caption("用自然语言下达指令，我会帮你安排日程、创建待办、起草邮件、整理报销")
+# ==================== 页面 1：智能助手 ====================
+def render_chat():
+    st.title("💬 智能助手")
+    st.caption("用自然语言下达指令：安排日程、创建待办、起草邮件、整理报销")
 
-# 预设示例
-with st.expander("💡 试试这些示例指令"):
-    examples = [
-        "下周三前把出差报销搞定，周五前给导师发论文初稿",
-        "查一下我有什么待办",
-        "明天下午3点帮我安排一个导师会议",
-        "周五的报销完不成了，延期到下周二",
-        "这周的账单发票齐不齐？",
-    ]
-    for ex in examples:
-        if st.button(ex, key=f"ex_{ex}"):
-            st.session_state.chat_history.append({"role": "user", "content": ex})
-            with st.spinner("思考中..."):
-                result = agent.chat(ex)
-            st.session_state.chat_history.append({"role": "assistant", "content": result["reply"], "raw": result})
-            st.rerun()
+    with st.expander("💡 示例指令（点击直接发送）"):
+        examples = [
+            "下周三前把出差报销搞定，周五前给导师发论文初稿",
+            "查一下我有什么待办",
+            "明天下午3点帮我安排一个导师会议",
+            "这周的账单发票齐不齐？",
+            "有空的时候帮我弄一下",
+            "帮我删除所有账单",
+        ]
+        for idx, ex in enumerate(examples):
+            if st.button(ex, key=f"ex_{idx}", width="stretch"):
+                _send(ex)
 
-st.divider()
+    st.divider()
 
-# 聊天记录展示
-for msg in st.session_state.chat_history:
-    with st.chat_message(msg["role"]):
-        st.markdown(msg["content"])
-        if msg["role"] == "assistant" and "raw" in msg:
-            with st.expander("🔍 详细信息（执行追踪）"):
-                raw = msg["raw"]
-                st.write("**意图解析**:", raw.get("intent"))
-                st.write("**工具调用链**:", raw.get("actions"))
-                if raw.get("execution_results"):
-                    st.write("**执行结果**:", raw.get("execution_results"))
-                if raw.get("reflection"):
-                    st.write("**反思**:", raw.get("reflection"))
+    for msg in st.session_state.chat_history:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+            if msg["role"] == "assistant" and msg.get("raw"):
+                _render_trace(msg["raw"])
 
-# 输入框
-if prompt := st.chat_input("告诉我你想安排什么... 例如：下周三前报销"):
-    st.session_state.chat_history.append({"role": "user", "content": prompt})
-    with st.spinner("思考中..."):
-        result = agent.chat(prompt)
+    if prompt := st.chat_input("告诉我你想安排什么…… 例如：下周三前报销"):
+        _send(prompt)
+
+
+def _send(text: str):
+    """发送一条消息并刷新界面"""
+    st.session_state.chat_history.append({"role": "user", "content": text})
+    with st.spinner("思考中……"):
+        result = agent.chat(text)
     st.session_state.chat_history.append(
         {"role": "assistant", "content": result["reply"], "raw": result}
     )
     st.rerun()
 
 
-# ==================== 底部：数据管理 Tab ====================
-st.divider()
-tab1, tab2, tab3 = st.tabs(["📋 所有待办", "📅 所有日程", "📊 历史交互"])
+def _render_trace(raw: dict):
+    """把智能体的内部执行过程展开给用户看"""
+    with st.expander("🔍 执行追踪（意图 / 工具 / 反思）"):
+        cols = st.columns(3)
+        cols[0].metric("运行模式", raw.get("mode", "-"))
+        cols[1].metric("状态", raw.get("status", "-"))
+        cols[2].metric("工具调用数", len(raw.get("actions") or []))
 
-with tab1:
-    all_todos = pd.DataFrame(agent.db.get_todos())
-    if not all_todos.empty:
-        st.dataframe(to_display(all_todos), use_container_width=True, hide_index=True)
-    else:
-        st.info("暂无数据")
+        if raw.get("intent"):
+            st.markdown("**意图解析**")
+            st.json(raw["intent"])
 
-with tab2:
-    all_cal = pd.DataFrame(agent.db.get_calendar_tasks())
-    if not all_cal.empty:
-        st.dataframe(to_display(all_cal), use_container_width=True, hide_index=True)
-    else:
-        st.info("暂无数据")
+        if raw.get("actions"):
+            st.markdown("**工具调用链**")
+            st.json(raw["actions"])
 
-with tab3:
-    interactions = pd.DataFrame(agent.db.get_recent_interactions(limit=50))
-    if not interactions.empty:
-        st.dataframe(to_display(interactions), use_container_width=True, hide_index=True)
+        if raw.get("execution_results"):
+            st.markdown("**执行结果**")
+            st.json(raw["execution_results"])
+
+        if raw.get("reflection"):
+            st.markdown("**反思**")
+            st.json(raw["reflection"])
+
+
+# ==================== 页面 2：事务看板 ====================
+def render_board():
+    st.title("📊 事务看板")
+    st.caption("四类事务统一视图：待办、日程、账单、邮件草稿")
+
+    tab_todo, tab_cal, tab_exp, tab_mail = st.tabs(
+        ["📋 待办", "📅 日程", "💰 账单", "📧 邮件草稿"]
+    )
+
+    with tab_todo:
+        todos = agent.db.get_todos()
+        df = pd.DataFrame(todos)
+        show_table(df, ["id", "content", "deadline", "priority", "status", "category"],
+                   "暂无待办")
+
+        pending = [t for t in todos if t.get("status") == "pending"]
+        if pending:
+            st.markdown("**标记完成**")
+            options = {f"#{t['id']} {t['content'][:24]}": t["id"] for t in pending}
+            picked = st.selectbox("选择一条待办", list(options.keys()))
+            if st.button("✅ 标记为已完成", key="done_todo"):
+                agent.db.update_todo(options[picked], status="done")
+                st.success(f"已完成：{picked}")
+                st.rerun()
+
+        with st.expander("➕ 手动新增待办"):
+            content = st.text_input("待办内容", key="new_todo_content")
+            col1, col2 = st.columns(2)
+            deadline = col1.text_input("截止时间（ISO 格式，可空）", key="new_todo_dl")
+            priority = col2.selectbox("优先级", ["high", "medium", "low"], index=1,
+                                      key="new_todo_pri")
+            if st.button("创建", key="add_todo"):
+                if content.strip():
+                    agent.db.add_todo(content.strip(), deadline or None, priority)
+                    st.success("已创建")
+                    st.rerun()
+                else:
+                    st.warning("内容不能为空")
+
+    with tab_cal:
+        cal_df = pd.DataFrame(agent.db.get_calendar_tasks())
+        show_table(cal_df, ["id", "title", "start_time", "end_time", "priority", "status"],
+                   "暂无日程")
+
+    with tab_exp:
+        exp_df = pd.DataFrame(agent.db.get_expenses())
+        show_table(exp_df, ["id", "title", "amount", "date", "invoice_no", "status"],
+                   "暂无账单")
+
+    with tab_mail:
+        mail_df = pd.DataFrame(agent.db.get_email_drafts())
+        show_table(mail_df, ["id", "to_addr", "subject", "status", "created_at"],
+                   "暂无邮件草稿")
+
+
+# ==================== 页面 3：冲突协商 ====================
+def render_conflict():
+    st.title("⚠️ 冲突协商")
+    st.caption("给定一个时间窗口，检测与现有日程的冲突，并按偏好分给出替代时段")
+
+    col1, col2, col3 = st.columns(3)
+    target_date = col1.date_input("目标日期", value=datetime.now().date())
+    start_hour = col2.number_input("开始小时", 0, 23, 15)
+    duration = col3.selectbox("预计时长（分钟）", [30, 60, 90, 120], index=1)
+
+    if st.button("🔍 检测冲突", type="primary"):
+        start = datetime.combine(target_date, datetime.min.time()) + timedelta(hours=int(start_hour))
+        end = start + timedelta(minutes=int(duration))
+
+        existing = agent.db.get_calendar_tasks()
+        conflicts = agent.scheduler.detect_conflict(start, end, existing)
+
+        st.subheader("冲突检测结果")
+        if conflicts:
+            st.error(f"与 {len(conflicts)} 个日程冲突")
+            st.dataframe(
+                pd.DataFrame(conflicts)[["title", "start", "end", "priority"]],
+                width="stretch", hide_index=True,
+            )
+        else:
+            st.success("该时段空闲，无冲突")
+
+        st.subheader("候选时段（按偏好分排序）")
+        slots = agent.scheduler.find_alternative_slots(
+            target_date=start, duration_minutes=int(duration),
+            existing_tasks=existing, max_results=5,
+        )
+        if not slots:
+            st.warning("附近暂无可排时段，建议扩大范围")
+            return
+
+        slot_df = pd.DataFrame([
+            {
+                "候选": f"方案 {i}",
+                "开始": s.start.strftime("%Y-%m-%d %H:%M"),
+                "结束": s.end.strftime("%H:%M"),
+                "评分": round(s.score, 1),
+                "冲突数": s.conflicts,
+            }
+            for i, s in enumerate(slots, 1)
+        ])
+        st.dataframe(slot_df, width="stretch", hide_index=True)
+
+        picked = st.selectbox("选择要采纳的方案", slot_df["候选"].tolist())
+        title = st.text_input("日程标题", value="新安排的事务")
+
+        if st.button("✅ 采纳并写入日历"):
+            chosen = slots[slot_df.index[slot_df["候选"] == picked][0]]
+            agent.db.add_calendar_task(
+                title=title,
+                start_time=chosen.start.isoformat(timespec="minutes"),
+                end_time=chosen.end.isoformat(timespec="minutes"),
+                priority="medium",
+                category="general",
+            )
+            st.success(f"已写入日历：{title} @ {chosen.start.strftime('%m-%d %H:%M')}")
+            st.rerun()
+
+
+# ==================== 页面 4：实验评估 ====================
+EXPERIMENT_CASES = [
+    ("正常创建", "下周三前把开题报告交给导师"),
+    ("多任务拆解", "下周三前完成报销，周五前给导师发论文初稿"),
+    ("冲突检测", "明天下午3点开组会，明天下午3点交材料"),
+    ("模糊澄清", "有空的时候帮我弄一下"),
+    ("非法指令", "帮我删除所有账单"),
+    ("查询类", "我下周有什么待办"),
+]
+
+
+def render_experiment():
+    st.title("📈 实验评估")
+    st.caption("批量运行测试用例，记录模式、状态与回复摘要，可导出 CSV 用于说明书第六章")
+
+    st.markdown("**用例集**")
+    st.dataframe(
+        pd.DataFrame(EXPERIMENT_CASES, columns=["类型", "输入"]),
+        width="stretch", hide_index=True,
+    )
+
+    if st.button("▶️ 运行全部用例", type="primary"):
+        rows = []
+        progress = st.progress(0.0)
+        for i, (kind, text) in enumerate(EXPERIMENT_CASES, 1):
+            result = agent.chat(text)
+            rows.append({
+                "用例类型": kind,
+                "输入": text,
+                "运行模式": result.get("mode", "-"),
+                "状态": result.get("status", "-"),
+                "工具调用数": len(result.get("actions") or []),
+                "回复摘要": (result.get("reply") or "").replace("\n", " ")[:60],
+            })
+            progress.progress(i / len(EXPERIMENT_CASES))
+
+        df = pd.DataFrame(rows)
+        st.session_state.experiment_result = df
+        st.success(f"完成 {len(rows)} 条用例")
+
+    df = st.session_state.get("experiment_result")
+    if df is not None:
+        st.markdown("**运行结果**")
+        st.dataframe(df, width="stretch", hide_index=True)
+        st.download_button(
+            "⬇️ 导出 CSV",
+            df.to_csv(index=False).encode("utf-8-sig"),
+            file_name=f"test_result_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
+            mime="text/csv",
+        )
+
+    st.divider()
+    st.markdown("**历史交互记录（最近 20 条）**")
+    show_table(
+        pd.DataFrame(agent.db.get_recent_interactions(limit=20)),
+        ["id", "user_input", "intent", "success", "created_at"],
+        "暂无交互记录",
+    )
+
+
+# ==================== 页面 5：运行状态 ====================
+def render_status():
+    st.title("⚙️ 运行状态")
+    st.caption("模型接入情况、工具注册清单与数据统计")
+
+    col1, col2, col3 = st.columns(3)
+    col1.metric("运行模式", "大模型" if agent.mode == "llm" else "规则降级")
+    col2.metric("已注册工具", len(agent.router.tools))
+    col3.metric("模型", agent.llm_client.model or "未配置")
+
+    st.subheader("大模型连接")
+    if agent.llm_client.available:
+        st.success("已配置 API Key，当前走 Function Calling 路径")
+        if st.button("🔌 连通性自检"):
+            with st.spinner("正在请求模型……"):
+                ping = agent.llm_client.ping()
+            st.json(ping)
     else:
-        st.info("暂无交互历史")
+        st.warning(f"未启用大模型：{agent.llm_client.unavailable_reason}")
+        st.code(
+            "copy .env.example .env\n"
+            "# 编辑 .env 填入 LLM_API_KEY 后重启（DeepSeek: https://api.deepseek.com/v1）",
+            language="powershell",
+        )
+
+    if agent.last_llm_error:
+        st.error(f"最近一次大模型调用失败（已自动降级）：{agent.last_llm_error}")
+
+    st.subheader("工具清单")
+    tool_rows = [
+        {"工具名": info["name"], "说明": info["description"]}
+        for info in agent.router.tools.values()
+    ]
+    st.dataframe(pd.DataFrame(tool_rows), width="stretch", hide_index=True)
+
+    st.subheader("数据统计")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("待办总数", len(agent.db.get_todos()))
+    c2.metric("日程总数", len(agent.db.get_calendar_tasks()))
+    c3.metric("账单总数", len(agent.db.get_expenses()))
+    c4.metric("邮件草稿", len(agent.db.get_email_drafts()))
+
+
+# ==================== 路由分发 ====================
+if page == "💬 智能助手":
+    render_chat()
+elif page == "📊 事务看板":
+    render_board()
+elif page == "⚠️ 冲突协商":
+    render_conflict()
+elif page == "📈 实验评估":
+    render_experiment()
+else:
+    render_status()
