@@ -109,7 +109,11 @@ class MemoryLayer:
                 try:
                     nearest_deadline = datetime.fromisoformat(urgents[0]["deadline"])
                     days_left = (nearest_deadline - datetime.now()).days
-                    if days_left <= 2:
+                    if days_left < 0:
+                        reflection["issues"].append(
+                            f"⏰ 待办「{urgents[0]['content'][:20]}」已逾期 {abs(days_left):.0f} 天，建议优先处理"
+                        )
+                    elif days_left <= 2:
                         reflection["issues"].append(
                             f"⚠️ 有紧急待办「{urgents[0]['content'][:20]}」还有 {days_left} 天"
                         )

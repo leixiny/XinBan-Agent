@@ -71,6 +71,56 @@ def show_table(df: pd.DataFrame, cols, empty_hint: str):
     st.dataframe(to_display(df[exist]), width="stretch", hide_index=True)
 
 
+# ==================== 主动提醒 ====================
+def _reminder_tables(reminder: dict):
+    """渲染临期/逾期与连续延期两张明细"""
+    cols = st.columns(2)
+
+    with cols[0]:
+        st.markdown("**⏰ 已逾期 / 3 天内到期**")
+        rows = reminder.get("overdue", []) + reminder.get("due_soon", [])
+        if rows:
+            st.dataframe(
+                pd.DataFrame([
+                    {
+                        "ID": t["id"],
+                        "待办": t["content"],
+                        "截止": t["deadline_short"],
+                        "剩余天数": t["days_left"],
+                        "延期次数": t["postpone_count"],
+                    }
+                    for t in rows
+                ]),
+                width="stretch", hide_index=True,
+            )
+        else:
+            st.caption("无")
+
+    with cols[1]:
+        st.markdown("**🔁 连续延期任务**")
+        chains = reminder.get("delay_chains", [])
+        if not chains:
+            st.caption("无")
+        for t in chains:
+            st.markdown(f"- **#{t['id']} {t['content']}**（已延期 {t['postpone_count']} 次）")
+            st.caption(f"💡 {t['advice']}")
+
+
+def render_reminder_panel(reminder: dict, compact: bool = True):
+    """主动提醒面板；compact=True 时明细折叠展示（用于智能助手首页横幅）"""
+    if not reminder.get("has_risk"):
+        if not compact:
+            st.success(reminder.get("summary", "✅ 暂无临期风险"))
+        return
+
+    st.warning(reminder["summary"])
+    if compact:
+        with st.expander("⏰ 查看临期与延期详情"):
+            _reminder_tables(reminder)
+    else:
+        _reminder_tables(reminder)
+
+
 # ==================== 页面配置与状态 ====================
 st.set_page_config(page_title=APP_NAME, page_icon="🧠", layout="wide")
 
@@ -113,6 +163,9 @@ with st.sidebar:
 def render_chat():
     st.title("💬 智能助手")
     st.caption("用自然语言下达指令：安排日程、创建待办、起草邮件、整理报销")
+
+    # 主动提醒：进入页面即扫描临期/逾期/连续延期任务
+    render_reminder_panel(agent.get_reminders(), compact=True)
 
     with st.expander("💡 示例指令（点击直接发送）"):
         examples = [
@@ -210,8 +263,8 @@ def render_board():
     st.title("📊 事务看板")
     st.caption("四类事务统一视图：待办、日程、账单、邮件草稿")
 
-    tab_todo, tab_cal, tab_exp, tab_mail = st.tabs(
-        ["📋 待办", "📅 日程", "💰 账单", "📧 邮件草稿"]
+    tab_todo, tab_cal, tab_exp, tab_mail, tab_remind = st.tabs(
+        ["📋 待办", "📅 日程", "💰 账单", "📧 邮件草稿", "⏰ 提醒"]
     )
 
     with tab_todo:
@@ -259,69 +312,165 @@ def render_board():
         show_table(mail_df, ["id", "to_addr", "subject", "status", "created_at"],
                    "暂无邮件草稿")
 
+    with tab_remind:
+        tip = st.session_state.pop("remind_tip", None)
+        if tip:
+            {"success": st.success, "info": st.info, "warning": st.warning}[tip[0]](tip[1])
+
+        reminder = agent.get_reminders()
+        render_reminder_panel(reminder, compact=False)
+
+        # 逾期 / 临期 / 连续延期任务去重后提供快捷处理
+        tasks = {}
+        for t in reminder["overdue"] + reminder["due_soon"] + reminder["delay_chains"]:
+            tasks[t["id"]] = t
+
+        if tasks:
+            st.divider()
+            st.markdown("**🛠️ 处理任务**")
+            options = {
+                f"#{t['id']} {t['content'][:24]}（延期 {t['postpone_count']} 次）": t
+                for t in tasks.values()
+            }
+            picked = st.selectbox("选择一条提醒中的待办", list(options.keys()),
+                                  key="remind_pick")
+            target = options[picked]
+
+            c1, c2 = st.columns(2)
+            if c1.button("✅ 标记完成", key="remind_done"):
+                agent.db.update_todo(target["id"], status="done")
+                st.session_state["remind_tip"] = ("success", f"已完成：{target['content'][:24]}")
+                st.rerun()
+            if c2.button("📅 延期到明天", key="remind_postpone"):
+                try:
+                    old = datetime.fromisoformat(target.get("deadline") or "")
+                except ValueError:
+                    old = datetime.now() + timedelta(days=1)
+                new_deadline = (old + timedelta(days=1)).isoformat(timespec="minutes")
+                count = agent.db.postpone_todo(target["id"], new_deadline)
+                msg = f"已延期到 {new_deadline.replace('T', ' ')}，累计延期 {count} 次"
+                level = "warning" if count >= 2 else "info"
+                if count >= 2:
+                    msg += "；建议拆成更小的步骤，避免继续拖延。"
+                st.session_state["remind_tip"] = (level, msg)
+                st.rerun()
+
 
 # ==================== 页面 3：冲突协商 ====================
 def render_conflict():
     st.title("⚠️ 冲突协商")
-    st.caption("给定一个时间窗口，检测与现有日程的冲突，并按偏好分给出替代时段")
+    st.caption(
+        "多方案权衡：不替用户直接决定，而是给出 2-3 个候选方案，"
+        "分别说明时间偏好 / 截止匹配 / 冲突风险 / 依赖满足，可一键采纳"
+    )
 
-    col1, col2, col3 = st.columns(3)
+    tip = st.session_state.pop("negotiation_tip", None)
+    if tip:
+        st.success(tip[1])
+
+    col1, col2, col3, col4 = st.columns(4)
     target_date = col1.date_input("目标日期", value=datetime.now().date())
-    start_hour = col2.number_input("开始小时", 0, 23, 15)
+    start_hour = col2.number_input("希望开始小时", 0, 23, 15)
     duration = col3.selectbox("预计时长（分钟）", [30, 60, 90, 120], index=1)
+    priority = col4.selectbox("任务优先级", ["high", "medium", "low"], index=1)
 
-    if st.button("🔍 检测冲突", type="primary"):
+    deadline_date = st.date_input(
+        "任务截止日期（用于计算「截止匹配」维度）", value=target_date
+    )
+
+    if st.button("🔍 检测冲突并生成方案", type="primary"):
         start = datetime.combine(target_date, datetime.min.time()) + timedelta(hours=int(start_hour))
         end = start + timedelta(minutes=int(duration))
+        deadline = datetime.combine(deadline_date, datetime.min.time()) + timedelta(hours=18)
 
         existing = agent.db.get_calendar_tasks()
         conflicts = agent.scheduler.detect_conflict(start, end, existing)
-
-        st.subheader("冲突检测结果")
-        if conflicts:
-            st.error(f"与 {len(conflicts)} 个日程冲突")
-            st.dataframe(
-                pd.DataFrame(conflicts)[["title", "start", "end", "priority"]],
-                width="stretch", hide_index=True,
-            )
-        else:
-            st.success("该时段空闲，无冲突")
-
-        st.subheader("候选时段（按偏好分排序）")
-        slots = agent.scheduler.find_alternative_slots(
-            target_date=start, duration_minutes=int(duration),
-            existing_tasks=existing, max_results=5,
+        plans = agent.scheduler.build_negotiation_plans(
+            target_date=start,
+            duration_minutes=int(duration),
+            existing_tasks=existing,
+            priority=priority,
+            deadline=deadline,
+            learned_weights=agent.preference.get_weights(),
         )
-        if not slots:
-            st.warning("附近暂无可排时段，建议扩大范围")
-            return
+        st.session_state["negotiation"] = {
+            "conflicts": conflicts,
+            "plans": plans,
+            "requested": f"{start.strftime('%m-%d %H:%M')}–{end.strftime('%H:%M')}",
+            "priority": priority,
+        }
 
-        slot_df = pd.DataFrame([
-            {
-                "候选": f"方案 {i}",
-                "开始": s.start.strftime("%Y-%m-%d %H:%M"),
-                "结束": s.end.strftime("%H:%M"),
-                "评分": round(s.score, 1),
-                "冲突数": s.conflicts,
-            }
-            for i, s in enumerate(slots, 1)
-        ])
-        st.dataframe(slot_df, width="stretch", hide_index=True)
+    data = st.session_state.get("negotiation")
+    if not data:
+        return
 
-        picked = st.selectbox("选择要采纳的方案", slot_df["候选"].tolist())
-        title = st.text_input("日程标题", value="新安排的事务")
+    st.divider()
+    st.subheader("① 原始请求的冲突检测")
+    st.caption(f"请求时段：{data['requested']}")
+    conflicts = data["conflicts"]
+    if conflicts:
+        st.error(f"与 {len(conflicts)} 个日程冲突")
+        st.dataframe(
+            pd.DataFrame(conflicts)[["title", "start", "end", "priority"]],
+            width="stretch", hide_index=True,
+        )
+    else:
+        st.success("该时段空闲，无冲突（仍可参考下方更优方案）")
 
-        if st.button("✅ 采纳并写入日历"):
-            chosen = slots[slot_df.index[slot_df["候选"] == picked][0]]
-            agent.db.add_calendar_task(
-                title=title,
-                start_time=chosen.start.isoformat(timespec="minutes"),
-                end_time=chosen.end.isoformat(timespec="minutes"),
-                priority="medium",
-                category="general",
-            )
-            st.success(f"已写入日历：{title} @ {chosen.start.strftime('%m-%d %H:%M')}")
-            st.rerun()
+    st.subheader("② 协商方案（多维权衡）")
+    plans = data["plans"]
+    if not plans:
+        st.warning("附近暂无可排时段，建议扩大时间范围或缩短时长")
+        return
+
+    weights = agent.preference.get_weights()
+    st.caption(
+        "当前偏好学习权重："
+        + "，".join(f"{w} {v:+.0f}" for w, v in weights.items())
+        + "（在下方采纳方案后会持续更新）"
+    )
+    title = st.text_input("日程标题", value="新安排的事务")
+
+    plan_cols = st.columns(len(plans))
+    for col, plan in zip(plan_cols, plans):
+        with col:
+            with st.container(border=True):
+                badge = "⭐ 推荐" if plan["recommended"] else "备选"
+                st.markdown(f"**{plan['label']}**　`{badge}`")
+                st.metric("综合评分", plan["score"])
+
+                d = plan["dimensions"]
+                st.caption(
+                    f"时间偏好 {d['时间偏好']} · 截止匹配 {d['截止匹配']} · "
+                    f"冲突风险 {d['冲突风险']} · 依赖满足 {d['依赖满足']}"
+                )
+
+                st.markdown("**推荐理由**")
+                for r in plan["reasons"]:
+                    st.markdown(f"- {r}")
+                st.markdown("**需要权衡**")
+                for t in plan["tradeoffs"]:
+                    st.markdown(f"- {t}")
+
+                if st.button(f"✅ 采纳方案 {plan['plan_id']}",
+                             key=f"adopt_{plan['plan_id']}", width="stretch"):
+                    agent.db.add_calendar_task(
+                        title=title or "新安排的事务",
+                        start_time=plan["start"],
+                        end_time=plan["end"],
+                        priority=data.get("priority", "medium"),
+                        category="general",
+                    )
+                    window = agent.preference.record_adoption(
+                        datetime.fromisoformat(plan["start"]), plan["plan_id"]
+                    )
+                    st.session_state["negotiation_tip"] = (
+                        "success",
+                        f"已采纳方案 {plan['plan_id']}（{plan['label']}）；"
+                        f"偏好学习已记录「{window}」时段",
+                    )
+                    st.session_state.pop("negotiation", None)
+                    st.rerun()
 
 
 # ==================== 页面 4：实验评估 ====================
@@ -454,6 +603,32 @@ def render_status():
     c2.metric("日程总数", len(agent.db.get_calendar_tasks()))
     c3.metric("账单总数", len(agent.db.get_expenses()))
     c4.metric("邮件草稿", len(agent.db.get_email_drafts()))
+
+    st.subheader("🎯 偏好学习")
+    stats = agent.preference.stats()
+    weights = agent.preference.get_weights()
+    st.dataframe(
+        pd.DataFrame([
+            {
+                "时间窗": w,
+                "采纳次数": stats["windows"][w]["count"],
+                "占比": f"{stats['windows'][w]['share']:.0%}",
+                "排程权重": weights[w],
+            }
+            for w in stats["windows"]
+        ]),
+        width="stretch", hide_index=True,
+    )
+    for line in agent.preference.summary_lines():
+        st.markdown(f"- {line}")
+
+    st.subheader("⏰ 主动提醒")
+    reminder = agent.get_reminders()
+    r1, r2, r3 = st.columns(3)
+    r1.metric("已逾期", len(reminder["overdue"]))
+    r2.metric("3 天内到期", len(reminder["due_soon"]))
+    r3.metric("连续延期", len(reminder["delay_chains"]))
+    st.caption(reminder["summary"])
 
 
 # ==================== 路由分发 ====================

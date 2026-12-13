@@ -118,6 +118,24 @@ class Database:
                 )
             """)
 
+            # 偏好学习事件表（记录用户采纳的时段，用于调整排程权重）
+            c.execute("""
+                CREATE TABLE IF NOT EXISTS preference_events (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    window      TEXT NOT NULL,            -- 上午 / 下午 / 傍晚 / 夜间
+                    weekday     INTEGER,                  -- 0=周一 ... 6=周日
+                    start_hour  INTEGER,
+                    event       TEXT DEFAULT 'adopt',     -- adopt:<方案ID> / manual
+                    created_at  TEXT DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
+            # 轻量迁移：老库补上延期计数字段（SQLite 不支持 ADD COLUMN IF NOT EXISTS）
+            try:
+                c.execute("ALTER TABLE todos ADD COLUMN postpone_count INTEGER DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
+
     # ==================== 通用 CRUD 辅助 ====================
     def _execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
         with self._connect() as conn:
@@ -194,6 +212,16 @@ class Database:
         values = list(kwargs.values()) + [todo_id]
         self._execute(f"UPDATE todos SET {fields}, updated_at = CURRENT_TIMESTAMP WHERE id = ?", values)
 
+    def postpone_todo(self, todo_id: int, new_deadline: str) -> int:
+        """延期一条待办：更新截止时间并累加延期次数，返回累计延期次数"""
+        self._execute(
+            "UPDATE todos SET deadline = ?, postpone_count = COALESCE(postpone_count, 0) + 1, "
+            "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (new_deadline, todo_id)
+        )
+        rows = self._query("SELECT postpone_count FROM todos WHERE id = ?", (todo_id,))
+        return int(rows[0]["postpone_count"] or 0) if rows else 0
+
     # ==================== Email Drafts ====================
     def add_email_draft(self, to_addr: str, subject: str, body: str,
                         source_task: Optional[str] = None) -> int:
@@ -254,6 +282,23 @@ class Database:
     def get_recent_interactions(self, limit: int = 20) -> List[Dict]:
         return self._query(
             "SELECT * FROM interactions ORDER BY created_at DESC LIMIT ?",
+            (limit,)
+        )
+
+    # ==================== Preference Events（偏好学习）====================
+    def log_preference_event(self, window: str, weekday: Optional[int] = None,
+                             start_hour: Optional[int] = None,
+                             event: str = "adopt") -> int:
+        cur = self._execute(
+            "INSERT INTO preference_events (window, weekday, start_hour, event) "
+            "VALUES (?, ?, ?, ?)",
+            (window, weekday, start_hour, event)
+        )
+        return cur.lastrowid
+
+    def get_preference_events(self, limit: int = 500) -> List[Dict]:
+        return self._query(
+            "SELECT * FROM preference_events ORDER BY created_at DESC LIMIT ?",
             (limit,)
         )
 

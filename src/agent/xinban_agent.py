@@ -14,6 +14,8 @@ from src.agent.tool_router import ToolRouter
 from src.agent.memory import MemoryLayer
 from src.agent.llm_agent import LLMAgent
 from src.agent.attachment import build_context, to_data_url
+from src.agent.preference import PreferenceLearner
+from src.agent.reminder import ReminderEngine
 from src.config import LLM_CONFIG
 from src.llm.client import LLMClient
 
@@ -27,6 +29,8 @@ class XinBanAgent:
         self.scheduler = ConstraintScheduler(db=self.db)
         self.router = ToolRouter(db=self.db)
         self.memory = MemoryLayer(db=self.db)
+        self.preference = PreferenceLearner(db=self.db)
+        self.reminder = ReminderEngine(db=self.db)
 
         # LLM 路径（未配置 Key 时自动降级为规则模式）
         self.llm_client = LLMClient()
@@ -173,10 +177,11 @@ class XinBanAgent:
         # Step 3: 获取现有日程用于冲突检测
         existing_calendar = self.db.get_calendar_tasks()
 
-        # Step 4: 排程 + 冲突检测
+        # Step 4: 排程 + 冲突检测（带上偏好学习得到的权重）
         schedule_result = self.scheduler.batch_schedule(
             tasks=parsed.tasks,
-            existing_tasks=existing_calendar
+            existing_tasks=existing_calendar,
+            learned_weights=self.preference.get_weights(),
         )
 
         # Step 5: 生成工具调用链
@@ -249,6 +254,16 @@ class XinBanAgent:
 
         lines.append(f"待报销账单：{len(overview['pending_expenses'])} 条")
         lines.append(f"待发送邮件草稿：{len(overview['drafts'])} 封")
+
+        # 主动提醒：把临期/延期风险一并交给模型，让它主动提示用户
+        try:
+            reminders = self.get_reminders()
+        except Exception:  # noqa: BLE001
+            reminders = None
+        if reminders and reminders.get("has_risk"):
+            lines.append("【主动提醒】" + reminders["summary"])
+            for t in (reminders["overdue"] + reminders["due_soon"])[:3]:
+                lines.append(f"  #{t['id']} {t['content'][:20]}（还有 {t['days_left']} 天）")
 
         return "\n".join(lines)
 
@@ -345,6 +360,10 @@ class XinBanAgent:
         return "\n".join(lines)
 
     # ==================== 便捷查询接口 ====================
+    def get_reminders(self, due_within_days: int = 3) -> Dict[str, Any]:
+        """临期提醒与延期链扫描（供 UI 与模型上下文共用）"""
+        return self.reminder.scan(due_within_days=due_within_days)
+
     def get_overview(self) -> Dict[str, Any]:
         """获取今日待办、日程、账单概览"""
         from datetime import date

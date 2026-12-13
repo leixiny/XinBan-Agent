@@ -36,6 +36,18 @@ class ConstraintScheduler:
     def __init__(self, db=None):
         self.db = db
 
+    @staticmethod
+    def window_of(dt: datetime) -> str:
+        """把时刻归到偏好时间窗，用于展示与偏好学习"""
+        h = dt.hour
+        if 5 <= h < 12:
+            return "上午"
+        if 12 <= h < 17:
+            return "下午"
+        if 17 <= h < 20:
+            return "傍晚"
+        return "夜间"
+
     # ==================== 冲突检测 ====================
     def detect_conflict(self, new_start: datetime, new_end: datetime,
                         existing_tasks: List[Dict],
@@ -71,10 +83,12 @@ class ConstraintScheduler:
                                 duration_minutes: int,
                                 existing_tasks: List[Dict],
                                 preferred: Optional[str] = None,
-                                max_results: int = 5) -> List[ScheduleSlot]:
+                                max_results: int = 5,
+                                learned_weights: Optional[Dict[str, float]] = None) -> List[ScheduleSlot]:
         """
         用 A* 搜索在 target_date 附近找无冲突的候选时段
         duration_minutes: 需要的时长
+        learned_weights: 偏好学习得到的「时间窗 → 加权分」映射
         """
         candidates: List[ScheduleSlot] = []
 
@@ -95,7 +109,7 @@ class ConstraintScheduler:
                 conflict_count = len(conflicts)
 
                 # 计算偏好分
-                score = self._score_slot(cursor, slot_end, preferred)
+                score = self._score_slot(cursor, slot_end, preferred, learned_weights)
                 if conflict_count == 0:
                     score += 200  # 无冲突大幅加分
 
@@ -118,8 +132,9 @@ class ConstraintScheduler:
         return candidates[:max_results]
 
     def _score_slot(self, start: datetime, end: datetime,
-                    preferred: Optional[str]) -> float:
-        """给候选时段打偏好分"""
+                    preferred: Optional[str] = None,
+                    learned_weights: Optional[Dict[str, float]] = None) -> float:
+        """给候选时段打偏好分（基础偏好窗 + 用户显式偏好 + 学习权重）"""
         score = 0.0
         mid_hour = (start.hour + end.hour) / 2
 
@@ -129,15 +144,192 @@ class ConstraintScheduler:
                 if preferred and window["name"] == preferred:
                     score += 50  # 用户偏好额外加分
 
+        # 偏好学习：用户历史采纳该时间窗越多，权重越高
+        if learned_weights:
+            score += learned_weights.get(self.window_of(start), 0.0)
+
         # 周末稍微扣分（假设工作日）
         if start.weekday() >= 5:
             score -= 20
 
         return score
 
+    # ==================== 多方案冲突协商 ====================
+    def _has_tight_buffer(self, start: datetime, end: datetime,
+                          existing_tasks: List[Dict], minutes: int = 15) -> bool:
+        """判断候选时段前后是否紧邻其他日程（缓冲不足）"""
+        for task in existing_tasks:
+            try:
+                t_start = datetime.fromisoformat(task["start_time"])
+                t_end = datetime.fromisoformat(task["end_time"])
+            except (KeyError, ValueError):
+                continue
+            if t_end <= start and (start - t_end) <= timedelta(minutes=minutes):
+                return True
+            if t_start >= end and (t_start - end) <= timedelta(minutes=minutes):
+                return True
+        return False
+
+    def _plan_dimensions(self, start: datetime, end: datetime,
+                         window: str, existing_tasks: List[Dict],
+                         priority: str, deadline: Optional[datetime],
+                         dependency_deadline: Optional[datetime],
+                         learned_weights: Optional[Dict[str, float]]) -> Tuple[Dict[str, int], int]:
+        """计算一个候选方案的四个维度分（0-100）与冲突数"""
+        # 维度一：时间偏好（基础窗分值 + 学习加成）
+        base = {"上午": 100, "下午": 100, "傍晚": 72, "夜间": 45}.get(window, 50)
+        bonus = (learned_weights or {}).get(window, 0.0)
+        pref = max(0, min(100, base + bonus))
+
+        # 维度二：截止匹配（是否赶得上截止时间，且不过早/过晚）
+        if deadline is not None:
+            slack_days = (deadline - end).total_seconds() / 86400
+            if slack_days < 0:
+                match = 0
+            elif slack_days <= 1:
+                match = 95
+            elif slack_days <= 3:
+                match = 90
+            else:
+                match = 75
+            if priority == "high" and slack_days > 1:
+                match -= 10   # 高优先级不宜拖到最后
+            if priority == "low" and slack_days < 1:
+                match -= 10   # 低优先级不必挤占临近时段
+        else:
+            match = 80
+        match = max(0, min(100, match))
+
+        # 维度三：冲突风险
+        conflicts = self.detect_conflict(start, end, existing_tasks)
+        risk = max(0, 100 - len(conflicts) * 60)
+        if not conflicts and self._has_tight_buffer(start, end, existing_tasks):
+            risk = 80
+
+        # 维度四：依赖满足（前置任务截止后才安排当前任务）
+        if dependency_deadline is not None:
+            dep = 100 if start >= dependency_deadline else 55
+        else:
+            dep = 90
+
+        dims = {
+            "时间偏好": int(round(pref)),
+            "截止匹配": int(round(match)),
+            "冲突风险": int(round(risk)),
+            "依赖满足": int(dep),
+        }
+        return dims, len(conflicts)
+
+    def build_negotiation_plans(self, target_date: datetime, duration_minutes: int,
+                                existing_tasks: List[Dict], priority: str = "medium",
+                                deadline: Optional[datetime] = None,
+                                dependency_deadline: Optional[datetime] = None,
+                                learned_weights: Optional[Dict[str, float]] = None,
+                                max_plans: int = 3) -> List[Dict[str, Any]]:
+        """
+        多方案冲突协商：不直接替用户决定，而是输出 2-3 个有明确权衡的候选方案
+        - 按「日期 + 时间窗」分组去重，保证方案之间是可感知的不同选择
+        - 每个方案给出四维打分、推荐理由与取舍说明
+        """
+        candidates: List[Dict[str, Any]] = []
+
+        for day_offset in range(-1, 4):
+            day = (target_date + timedelta(days=day_offset)).replace(
+                hour=0, minute=0, second=0, microsecond=0)
+            cursor = day + timedelta(hours=8)
+            day_end = day + timedelta(hours=22)
+
+            while cursor + timedelta(minutes=duration_minutes) <= day_end:
+                slot_end = cursor + timedelta(minutes=duration_minutes)
+                window = self.window_of(cursor)
+                dims, conflict_count = self._plan_dimensions(
+                    cursor, slot_end, window, existing_tasks,
+                    priority, deadline, dependency_deadline, learned_weights)
+                total = (dims["时间偏好"] * 0.35 + dims["截止匹配"] * 0.25 +
+                         dims["冲突风险"] * 0.30 + dims["依赖满足"] * 0.10)
+                candidates.append({
+                    "start": cursor, "end": slot_end, "day_offset": day_offset,
+                    "window": window, "dims": dims, "total": total,
+                    "conflicts": conflict_count,
+                })
+                cursor += timedelta(minutes=30)
+
+        if not candidates:
+            return []
+
+        # 同一 (日期, 时间窗) 只保留综合分最高的一个，保证方案彼此可区分
+        best_by_group: Dict[Tuple, Dict[str, Any]] = {}
+        for cand in candidates:
+            key = (cand["start"].date(), cand["window"])
+            if key not in best_by_group or cand["total"] > best_by_group[key]["total"]:
+                best_by_group[key] = cand
+
+        ranked = sorted(best_by_group.values(), key=lambda c: c["total"], reverse=True)
+
+        plans = []
+        for idx, cand in enumerate(ranked[:max_plans]):
+            plan_id = "ABC"[idx] if idx < 3 else str(idx + 1)
+            start, end, dims = cand["start"], cand["end"], cand["dims"]
+            weekday_cn = "一二三四五六日"[start.weekday()]
+
+            reasons, tradeoffs = [], []
+            if dims["时间偏好"] >= 95:
+                reasons.append(f"位于{cand['window']}高效时段，精力更集中")
+            elif dims["时间偏好"] < 70:
+                tradeoffs.append(f"{cand['window']}时段并非你状态最好的时间窗")
+
+            learned_bonus = (learned_weights or {}).get(cand["window"], 0.0)
+            if learned_bonus > 5:
+                reasons.append(f"与你近期偏好一致（{cand['window']} 学习权重 +{learned_bonus:.0f}）")
+
+            if cand["conflicts"] == 0:
+                reasons.append("与现有日程完全不冲突")
+            else:
+                tradeoffs.append(f"与 {cand['conflicts']} 个已有日程重叠，需要另行调整")
+
+            if dims["冲突风险"] == 80 and cand["conflicts"] == 0:
+                tradeoffs.append("前后日程间隔不足 15 分钟，缓冲偏紧")
+
+            if dims["截止匹配"] >= 90:
+                reasons.append("距截止时间留有合适缓冲")
+            elif dims["截止匹配"] == 0:
+                tradeoffs.append("该时段已晚于任务截止时间")
+            elif deadline is not None and (deadline - end).total_seconds() / 86400 > 3:
+                tradeoffs.append("安排得比较早，若中途有变化需要重新调整")
+
+            if dims["依赖满足"] < 100:
+                tradeoffs.append("前置依赖任务可能尚未完成，需等待")
+
+            if cand["day_offset"] < 0:
+                tradeoffs.append("该时间早于目标日期，属于提前安排")
+            if start.weekday() >= 5:
+                tradeoffs.append("落在周末，若是工作事务需确认是否合适")
+
+            if not reasons:
+                reasons.append("综合评分最高的可行时段")
+            if not tradeoffs:
+                tradeoffs.append("暂无明显取舍")
+
+            plans.append({
+                "plan_id": plan_id,
+                "label": f"方案 {plan_id}｜{start.strftime('%m-%d')} 周{weekday_cn} "
+                         f"{cand['window']} {start.strftime('%H:%M')}–{end.strftime('%H:%M')}",
+                "start": start.isoformat(timespec="minutes"),
+                "end": end.isoformat(timespec="minutes"),
+                "score": round(cand["total"], 1),
+                "dimensions": dims,
+                "reasons": reasons,
+                "tradeoffs": tradeoffs,
+                "recommended": idx == 0,
+                "window": cand["window"],
+            })
+
+        return plans
+
     # ==================== 批量任务排程 ====================
     def batch_schedule(self, tasks: List[Dict],
-                       existing_tasks: List[Dict]) -> Dict[str, Any]:
+                       existing_tasks: List[Dict],
+                       learned_weights: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
         """
         对多个待安排的任务做排程，检测彼此间和与已有日程的冲突
         返回：每个任务的排程结果 + 冲突信息
@@ -186,7 +378,8 @@ class ConstraintScheduler:
                 alternatives = self.find_alternative_slots(
                     target_date=deadline,
                     duration_minutes=duration,
-                    existing_tasks=existing_tasks + scheduled
+                    existing_tasks=existing_tasks + scheduled,
+                    learned_weights=learned_weights
                 )
                 results["conflicts"].append({
                     "task_index": idx,
