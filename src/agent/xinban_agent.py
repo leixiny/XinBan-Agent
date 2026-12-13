@@ -14,6 +14,7 @@ from src.agent.tool_router import ToolRouter
 from src.agent.memory import MemoryLayer
 from src.agent.llm_agent import LLMAgent
 from src.agent.attachment import build_context, to_data_url
+from src.config import LLM_CONFIG
 from src.llm.client import LLMClient
 
 
@@ -41,6 +42,32 @@ class XinBanAgent:
     @property
     def mode(self) -> str:
         return "llm" if self.llm_agent is not None else "rule"
+
+    def reconfigure_llm(self, api_key: Optional[str] = None,
+                        base_url: Optional[str] = None,
+                        model: Optional[str] = None,
+                        vision: Optional[bool] = None) -> bool:
+        """运行时切换大模型配置（供前端临时填 Key 使用，不写磁盘）"""
+        config = dict(LLM_CONFIG)
+        if api_key:
+            config["api_key"] = api_key.strip()
+        if base_url:
+            config["base_url"] = base_url.strip()
+        if model:
+            config["model"] = model.strip()
+        if vision is not None:
+            config["vision"] = vision
+
+        self.llm_client = LLMClient(config)
+        self.llm_agent = (
+            LLMAgent(self.router, self.llm_client, safety_check=self._safety_check)
+            if self.llm_client.available
+            else None
+        )
+        self.last_llm_error = None
+        if self.llm_agent is None:
+            self.history = []
+        return self.llm_client.available
 
     # ==================== 主入口 ====================
     def chat(self, user_input: str,

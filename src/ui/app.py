@@ -389,12 +389,41 @@ def render_status():
     st.title("⚙️ 运行状态")
     st.caption("模型接入情况、工具注册清单与数据统计")
 
+    tip = st.session_state.pop("llm_tip", None)
+    if tip:
+        st.success(tip[1]) if tip[0] == "ok" else st.error(tip[1])
+
     col1, col2, col3 = st.columns(3)
     col1.metric("运行模式", "大模型" if agent.mode == "llm" else "规则降级")
     col2.metric("已注册工具", len(agent.router.tools))
     col3.metric("模型", agent.llm_client.model or "未配置")
 
     st.subheader("大模型连接")
+    with st.expander("🔑 临时填入 API Key（仅当前会话生效，不写入磁盘）",
+                     expanded=not agent.llm_client.available):
+        with st.form("llm_key_form"):
+            key = st.text_input("API Key", type="password", placeholder="sk-...")
+            c1, c2 = st.columns(2)
+            base_url = c1.text_input("Base URL", value="https://api.deepseek.com/v1")
+            model = c2.text_input("模型名", value="deepseek-chat")
+            vision = st.checkbox("启用多模态（所用模型支持看图时才勾选）", value=False)
+            submitted = st.form_submit_button("应用并自检", type="primary")
+
+        if submitted:
+            if not key.strip():
+                st.warning("请先填入 API Key")
+            else:
+                ok = agent.reconfigure_llm(key, base_url, model, vision)
+                if ok:
+                    ping = agent.llm_client.ping()
+                    if ping.get("ok"):
+                        st.session_state["llm_tip"] = ("ok", f"已切换到大模型模式，自检通过：{ping.get('reply', '')}")
+                    else:
+                        st.session_state["llm_tip"] = ("error", f"Key 已应用但自检失败：{ping.get('reason')}")
+                else:
+                    st.session_state["llm_tip"] = ("error", f"应用失败：{agent.llm_client.unavailable_reason}")
+                st.rerun()
+
     if agent.llm_client.available:
         st.success("已配置 API Key，当前走 Function Calling 路径")
         if st.button("🔌 连通性自检"):
