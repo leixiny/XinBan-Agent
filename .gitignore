@@ -16,6 +16,9 @@ env/
 
 # 环境变量 & 密钥
 .env
+.env.*
+.envLLM*          # 记事本误存成"文件名带 Key"的情况
+!.env.example
 .env.local
 *.key
 *secret*
