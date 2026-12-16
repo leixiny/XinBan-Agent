@@ -1,0 +1,1405 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>晓办 XinBan-Agent 设计说明书</title>
+<style>
+  :root{
+    --ink:#1a1a1a; --sub:#4b5563; --line:#d8dee7;
+    --brand:#1f4e79; --brand-soft:#eef3f9; --accent:#0e7490;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:#f4f5f7; color:var(--ink);
+    font-family:"Songti SC","SimSun","Source Han Serif SC","Noto Serif CJK SC",serif;
+    font-size:15px; line-height:1.9;
+  }
+  .page{
+    max-width:860px; margin:0 auto; background:#fff;
+    padding:56px 72px 80px; box-shadow:0 2px 24px rgba(0,0,0,.08);
+  }
+  /* 封面 */
+  .cover{padding:48px 0 32px; border-bottom:3px double var(--brand); margin-bottom:36px}
+  .cover .kicker{font-size:14px; letter-spacing:.35em; color:var(--sub); font-family:"Microsoft YaHei",sans-serif}
+  .cover h1{font-size:34px; line-height:1.4; margin:18px 0 10px; color:var(--brand); letter-spacing:.02em}
+  .cover .sub{font-size:17px; color:var(--sub)}
+  .cover .meta{margin-top:26px; font-size:14px; color:var(--sub); font-family:"Microsoft YaHei",sans-serif; line-height:2.1}
+  .cover .meta b{color:var(--ink); font-weight:600}
+
+  h2{
+    font-size:22px; color:var(--brand); margin:44px 0 16px; padding-bottom:8px;
+    border-bottom:1px solid var(--line); letter-spacing:.02em;
+  }
+  h3{font-size:17.5px; margin:28px 0 10px; color:#16374f}
+  h4{font-size:15.5px; margin:20px 0 8px; color:#1f2937}
+  p{margin:10px 0; text-align:justify; text-justify:inter-ideograph}
+  ul,ol{margin:10px 0 10px 0; padding-left:26px}
+  li{margin:6px 0; text-align:justify}
+  code{
+    font-family:"Cascadia Mono","Consolas",monospace; font-size:13px;
+    background:#f3f4f6; border:1px solid #e5e7eb; border-radius:4px; padding:1px 5px; color:#0f766e;
+  }
+  .lead{background:var(--brand-soft); border-left:4px solid var(--brand); padding:14px 18px; margin:18px 0; font-size:14.5px; color:#233}
+  table{border-collapse:collapse; width:100%; margin:16px 0; font-size:13.5px; font-family:"Microsoft YaHei",sans-serif}
+  th,td{border:1px solid var(--line); padding:8px 10px; text-align:left; vertical-align:top}
+  th{background:var(--brand-soft); color:var(--brand); font-weight:600}
+  tbody tr:nth-child(even){background:#fafbfc}
+  /* 图：与正文段落紧贴，允许整体换页，不拆图 */
+  figure{
+    margin:18px 0 22px; padding:14px 16px 10px; background:#fbfcfe;
+    border:1px solid var(--line); border-radius:8px;
+    break-inside:avoid; page-break-inside:avoid;
+  }
+  figure svg{display:block; width:100%; height:auto}
+  figcaption{
+    margin-top:10px; font-size:13px; color:var(--sub); text-align:center;
+    font-family:"Microsoft YaHei",sans-serif; line-height:1.7;
+  }
+  .fig-near{font-size:12.5px; color:#94a3b8}
+  .ref{color:var(--brand); font-weight:600}
+  .toc{background:#fafbfc; border:1px solid var(--line); border-radius:8px; padding:16px 22px; font-family:"Microsoft YaHei",sans-serif; font-size:14px}
+  .toc ol{list-style:none; counter-reset:toc; padding-left:0; margin:0}
+  .toc ol li{counter-increment:toc; margin:5px 0}
+  .toc ol li::before{content:"第 " counter(toc) " 章　"; color:var(--sub)}
+  .toc a{color:#1f4e79; text-decoration:none}
+  .toc a:hover{text-decoration:underline}
+  .kv{font-size:13.5px; color:var(--sub)}
+  .tip{border-left:3px solid var(--accent); background:#eff9fb; padding:10px 16px; margin:16px 0; font-size:14px}
+  hr{border:0; border-top:1px solid var(--line); margin:36px 0}
+  .center{text-align:center}
+  @media print{
+    body{background:#fff; font-size:11.5pt; line-height:1.75}
+    .page{box-shadow:none; max-width:none; padding:0}
+    h2{page-break-after:avoid} h3{page-break-after:avoid}
+    table,figure{page-break-inside:avoid}
+    @page{size:A4; margin:20mm 18mm}
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+<!-- ==================== 封面 ==================== -->
+<div class="cover">
+  <div class="kicker">人工智能原理与应用 · 课程大作业</div>
+  <h1>晓办 XinBan-Agent<br>个人事务协同智能体设计说明书</h1>
+  <div class="sub">一个能听、能排、能协商、能记住你的中文个人事务智能体</div>
+  <div class="meta">
+    <div><b>项目名称：</b>晓办 XinBan-Agent（v0.1.0）</div>
+    <div><b>选题方向：</b>选题一 · 个人事务协同智能体</div>
+    <div><b>技术栈：</b>Python 3.10 / Streamlit / SQLite / OpenAI 兼容函数调用 / DeepSeek</div>
+    <div><b>分工说明：</b>创新点与功能设计由本人负责，代码实现与文档撰写在 AI 编程助手协作下完成</div>
+    <div><b>提交日期：</b>2026 年 12 月</div>
+  </div>
+</div>
+
+<div class="lead">
+本说明书覆盖需求分析、总体架构、核心算法、三项创新机制、数据模型、界面设计、测试评估与安全设计九个部分，
+全文约 1.3 万字，含 9 幅自制示意图与 7 张数据表表格。所有图均紧贴其所说明的段落（位于该段之上或之下），
+不跨页拆分，便于印刷与答辩讲解。
+</div>
+
+<div class="toc">
+  <ol>
+    <li><a href="#c1">项目概述</a></li>
+    <li><a href="#c2">需求分析</a></li>
+    <li><a href="#c3">系统总体设计</a></li>
+    <li><a href="#c4">核心模块设计</a></li>
+    <li><a href="#c5">创新机制设计</a></li>
+    <li><a href="#c6">数据模型设计</a></li>
+    <li><a href="#c7">界面与交互设计</a></li>
+    <li><a href="#c8">实现与测试评估</a></li>
+    <li><a href="#c9">安全性与可靠性设计</a></li>
+    <li><a href="#c10">总结、局限与展望</a></li>
+  </ol>
+</div>
+
+<!-- ==================== 第 1 章 ==================== -->
+<h2 id="c1">第一章　项目概述</h2>
+
+<h3>1.1 选题背景</h3>
+<p>
+大学生的日常事务高度碎片化：课程作业、实验报告、竞赛材料、实习申请、报销流程、社团会议、与导师的沟通，
+这些事项分散在聊天记录、备忘录、纸质便签和若干个不同的 App 里。真正的问题并不是"记不住"，
+而是<strong>记下来之后无法被有效组织</strong>——事项之间有时序依赖（先收集发票才能提交报销）、
+有资源竞争（同一时段只能做一件事）、有优先级冲突（高优先级的论文初稿撞上了低优先级的社团例会），
+还有大量"临期才想起"和"反复延期最后不了了之"的现象。
+</p>
+<p>
+市面上已有的产品大多只解决了其中一段：待办类应用擅长记录但不理解自然语言，
+日历类应用擅长展示时段但不做冲突权衡，通用聊天机器人能理解语言但没有真实的数据落地能力，
+更没有"记住用户习惯"的长期机制。本项目的出发点就是把这四段接起来，
+做一个<strong>以自然语言为唯一入口、以结构化数据为唯一事实来源、以用户的真实选择为学习信号</strong>的个人事务协同智能体。
+</p>
+
+<h3>1.2 目标与定位</h3>
+<p>
+"晓办"的定位是一个<strong>可被信任的事务代办者</strong>，而不是一个只会聊天的助手。它需要满足三条硬性标准：
+</p>
+<ul>
+  <li><strong>能落地：</strong>用户说"下周三前把出差报销搞定"，系统必须真的在数据库里生成待办、按截止时间排程、并在需要时起草邮件，而不是回一句"好的，已为你记录"。</li>
+  <li><strong>能追问：</strong>用户说"有空的时候帮我弄一下"这类模糊指令时，系统不能瞎猜，必须先澄清"弄哪件事"。</li>
+  <li><strong>能拒绝：</strong>面对"帮我删除所有账单"这类危险指令，系统必须在进入工具层之前拦截，而不是执行完再道歉。</li>
+</ul>
+<p>
+在这三条底线之上，本项目进一步提出了三项创新机制：<strong>多方案冲突协商</strong>、
+<strong>临期主动提醒与延期链识别</strong>、<strong>基于采纳行为的偏好学习</strong>。
+它们共同回答一个更深的问题：当约束无法完美满足时，智能体应当如何"与用户商量"，而不是单方面替用户做决定。
+</p>
+
+<h3>1.3 主要工作</h3>
+<p>本项目完成的主要工作可以概括为五个方面：</p>
+<ol>
+  <li>设计并实现了一个<strong>三级降级的智能体运行时</strong>：大模型函数调用路径优先、异常自动降级到规则路径、安全红线始终前置，保证在没有任何外部 API 的离线环境下系统仍然可用。</li>
+  <li>实现了<strong>面向中文个人事务的规则 NLU</strong>，支持意图识别、相对时间解析（"下周三""周五前""明天下午三点"）、优先级与类别判定、任务拆解与依赖推断、置信度评估与澄清追问。</li>
+  <li>实现了<strong>基于约束满足与启发式搜索的排程引擎</strong>，用区间重叠判定做冲突检测，用滑动窗口在目标日期前后三天内搜索候选时段，并按偏好打分排序。</li>
+  <li>实现了<strong>11 个可被大模型调用的工具</strong>，覆盖日程、待办、邮件草稿、账单报销四类事务，并配合工具路由层把自然语言意图映射为确定的调用链。</li>
+  <li>实现了<strong>三项创新机制</strong>与配套的六表数据模型、五页 Web 界面、8 条端到端测试用例，并把系统发布到公网以便演示与验收。</li>
+</ol>
+
+<h3>1.4 文档结构</h3>
+<p>
+第二章从用户与场景出发导出功能与非功能需求；第三章给出分层架构与三条执行路径；
+第四章逐个剖析 NLU、排程、工具路由、记忆反思、附件解析、模型接入六个核心模块；
+第五章是本项目的重点，完整推导三项创新机制的设计动机、算法与取舍；
+第六章说明数据模型，第七章说明界面，第八章给出实现细节与测试评估结果，
+第九章讨论安全与可靠性，第十章总结局限并给出后续演进方向。
+</p>
+
+<!-- ==================== 第 2 章 ==================== -->
+<h2 id="c2">第二章　需求分析</h2>
+
+<h3>2.1 用户画像与典型场景</h3>
+<p>
+目标用户是<strong>事务密度高、时间碎片化、且对工具容忍度低的大学生</strong>。
+这类用户的核心特征有三个：一是表达习惯口语化，很少写完整的结构化描述；
+二是不愿意维护复杂的分类体系，希望"说一句就完事"；三是对错误零容忍——一旦系统记错了截止时间，
+用户就会彻底放弃这个工具。由此可以归纳出三条设计约束：<strong>入口必须自然</strong>、<strong>维护成本必须接近零</strong>、<strong>宁可追问也不要猜错</strong>。
+</p>
+<p>下面四个场景贯穿了本系统的全部功能设计：</p>
+<ul>
+  <li><strong>场景 A（多事务批量下达）：</strong>用户一次性说出"下周三前把出差报销搞定，周五前给导师发论文初稿"。系统需要把一句话拆成两条任务，识别出不同的截止时间与类别，并分别排程。</li>
+  <li><strong>场景 B（时段冲突）：</strong>用户想约"明天下午三点开会"，但该时段已有一场答辩。系统不能简单报错，而应给出几个可选的替代方案，并说明每个方案在时间偏好、截止匹配、冲突风险上的差别。</li>
+  <li><strong>场景 C（反复延期）：</strong>某条任务已经被延期三次。系统应当识别出这不是"时间不够"，而是"任务颗粒度太大"，并主动建议拆解。</li>
+  <li><strong>场景 D（危险指令）：</strong>用户输入"帮我删除所有账单"。系统必须在调用任何写操作之前拦截并解释原因。</li>
+</ul>
+
+<h3>2.2 功能需求</h3>
+<p>按照"输入—理解—决策—执行—反馈"的链路，功能需求可拆为下表六组。</p>
+<table>
+  <thead><tr><th style="width:16%">需求组</th><th style="width:44%">具体需求</th><th style="width:40%">对应实现</th></tr></thead>
+  <tbody>
+  <tr><td>FR-1 自然语言理解</td><td>识别查询/创建/更新/排程等意图；解析相对时间、优先级、事务类别；一句话拆多任务</td><td><code>src/agent/nlu.py</code> 的 <code>NLUParser</code></td></tr>
+  <tr><td>FR-2 事务管理</td><td>待办、日程、邮件草稿、账单报销四类事务的增删改查与状态流转</td><td><code>src/tools/</code> 下 4 个工具模块、11 个工具</td></tr>
+  <tr><td>FR-3 冲突检测与排程</td><td>判定时间段是否与已有日程重叠；在冲突时搜索替代时段</td><td><code>src/agent/scheduler.py</code></td></tr>
+  <tr><td>FR-4 多方案协商</td><td>输出 2–3 个候选方案，每个方案给出多维打分与取舍说明，支持一键采纳</td><td><code>build_negotiation_plans()</code></td></tr>
+  <tr><td>FR-5 主动提醒</td><td>扫描逾期与三日内到期任务；识别连续延期模式并给出拆解建议</td><td><code>src/agent/reminder.py</code></td></tr>
+  <tr><td>FR-6 偏好学习</td><td>记录用户采纳的时段，反向调整排程权重</td><td><code>src/agent/preference.py</code></td></tr>
+  <tr><td>FR-7 多模态输入</td><td>支持 pdf/docx/xlsx/图片/txt/csv 附件，提取文本或图像供模型理解</td><td><code>src/agent/attachment.py</code></td></tr>
+  <tr><td>FR-8 执行过程可视</td><td>把意图、工具调用链、反思结果展示给用户，避免"黑箱"</td><td>智能助手页的"执行追踪"折叠面板</td></tr>
+  </tbody>
+</table>
+
+<h3>2.3 非功能需求</h3>
+<table>
+  <thead><tr><th style="width:18%">维度</th><th style="width:34%">指标</th><th style="width:48%">设计对策</th></tr></thead>
+  <tbody>
+  <tr><td>可用性</td><td>无外部 API 时系统仍可完整演示</td><td>三级降级：LLM 路径 → 规则路径；规则路径不依赖网络</td></tr>
+  <tr><td>响应性</td><td>规则路径单轮响应 &lt; 200 ms</td><td>纯内存计算 + 本地 SQLite，无远程调用</td></tr>
+  <tr><td>安全性</td><td>危险写操作 100% 拦截</td><td>安全红线前置在工具层之前，正则匹配批量删除/清空类指令</td></tr>
+  <tr><td>可解释性</td><td>每次决策可追溯到具体数据</td><td>排程给分项拆解、协商给四维打分与理由、反思输出问题列表</td></tr>
+  <tr><td>可维护性</td><td>模块边界清晰，工具可插拔</td><td>工具以"定义 + 实现 + 注册"三段式组织，新增工具不改主干</td></tr>
+  <tr><td>资源约束</td><td>附件单文件 ≤ 10 MB、单文件 ≤ 8000 字、合计 ≤ 20000 字</td><td>解析阶段截断，防止超长上下文拖垮模型调用</td></tr>
+  </tbody>
+</table>
+
+<h3>2.4 关键用例</h3>
+<p>
+以场景 B 为例给出完整用例：用户输入"明天下午3点帮我安排一个导师会议"。
+前置条件为系统中已存在次日 15:00–17:00 的答辩日程。主流程为：系统识别意图为"排程"、
+解析时间为次日 15:00、类别为会议、时长为 60 分钟；冲突检测发现与答辩重叠；
+排程引擎在次日前后共五天范围内以 30 分钟为步长生成候选，按偏好打分选出无冲突时段；
+若用户走的是 LLM 路径，模型会在工具返回冲突信息后自行决定是询问用户还是直接推荐替代时段。
+异常流程为用户输入缺失时间或对象时，系统返回澄清问题而不执行任何写操作。
+后置条件为日程表新增一条记录，或用户明确放弃。
+</p>
+
+<!-- ==================== 第 3 章 ==================== -->
+<h2 id="c3">第三章　系统总体设计</h2>
+
+<h3>3.1 设计原则</h3>
+<p>
+系统在设计上坚持四条原则。第一是<strong>单一事实来源</strong>：所有事务数据只存在于 SQLite 的六张表中，
+任何模块都不维护私有副本，避免状态漂移。第二是<strong>能力可降级</strong>：
+大模型是增强项而非必需项，任何一次模型调用失败都不能导致任务丢失。
+第三是<strong>决策可解释</strong>：凡是系统替用户做的判断（排序、推荐、拦截），都必须能说清依据。
+第四是<strong>写操作可回溯</strong>：所有工具调用都会以 JSON 形式写入交互表，便于事后审计与反思学习。
+</p>
+
+<h3>3.2 分层架构</h3>
+<p>
+系统自下而上分为六层。<strong>数据层</strong>由 SQLite 承载六张表，并通过一个轻量 DAO 类屏蔽 SQL 细节；
+<strong>能力层</strong>由 NLU、排程器、工具路由、记忆层、偏好学习器、提醒引擎六者组成，它们彼此不直接调用，
+统一由编排层调度；<strong>工具层</strong>把能力落地为 11 个带 JSON Schema 声明的函数，
+既能被规则路由直接调用，也能作为 function calling 的定义交给大模型；
+<strong>编排层</strong>是 <code>XinBanAgent</code> 主类，负责把一次用户输入组织成完整闭环；
+<strong>交互层</strong>是五个 Streamlit 页面；<strong>外部依赖</strong>只有一个可选的 OpenAI 兼容大模型服务。
+这种分层的关键收益是：工具层同时服务于两条执行路径，避免了"规则模式"与"模型模式"两套实现的分叉维护。
+</p>
+
+<figure>
+<svg viewBox="0 0 760 470" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="系统分层架构图">
+  <defs>
+    <marker id="ar" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto">
+      <path d="M0,1 L8,4.5 L0,8 z" fill="#8899aa"/>
+    </marker>
+    <style>
+      .lay{fill:#fff;stroke:#c9d3df;stroke-width:1.2;rx:8}
+      .lb{font-family:"Microsoft YaHei",sans-serif;font-size:12px;fill:#51606f}
+      .bx{fill:#eef3f9;stroke:#9fb6cd;stroke-width:1.1;rx:5}
+      .bt{font-family:"Microsoft YaHei",sans-serif;font-size:12px;fill:#1f4e79;font-weight:600}
+      .hd{font-family:"Microsoft YaHei",sans-serif;font-size:12px;fill:#fff;font-weight:700}
+      .tag{font-family:"Cascadia Mono",monospace;font-size:10px;fill:#6b7c8f}
+    </style>
+  </defs>
+
+  <!-- 交互层 -->
+  <rect x="150" y="10" width="580" height="58" class="lay"/>
+  <rect x="158" y="18" width="92" height="42" fill="#1f4e79" rx="5"/>
+  <text x="204" y="44" text-anchor="middle" class="hd">交互层</text>
+  <rect x="262" y="24" width="88" height="30" class="bx"/><text x="306" y="43" text-anchor="middle" class="bt">智能助手</text>
+  <rect x="358" y="24" width="88" height="30" class="bx"/><text x="402" y="43" text-anchor="middle" class="bt">事务看板</text>
+  <rect x="454" y="24" width="88" height="30" class="bx"/><text x="498" y="43" text-anchor="middle" class="bt">冲突协商</text>
+  <rect x="550" y="24" width="88" height="30" class="bx"/><text x="594" y="43" text-anchor="middle" class="bt">实验评估</text>
+  <rect x="646" y="24" width="76" height="30" class="bx"/><text x="684" y="43" text-anchor="middle" class="bt">运行状态</text>
+
+  <!-- 编排层 -->
+  <rect x="150" y="84" width="580" height="56" class="lay"/>
+  <rect x="158" y="92" width="92" height="40" fill="#1f4e79" rx="5"/>
+  <text x="204" y="112" text-anchor="middle" class="hd">编排层</text>
+  <text x="204" y="126" text-anchor="middle" class="hd" style="font-size:10px">XinBanAgent</text>
+  <text x="266" y="108" class="tag">chat(user_input, attachments)</text>
+  <text x="266" y="126" class="lb">安全红线 → 路径选择 → 排程 → 工具执行 → 反思 → 记忆落库</text>
+
+  <!-- 能力层 -->
+  <rect x="150" y="156" width="580" height="82" class="lay"/>
+  <rect x="158" y="164" width="92" height="66" fill="#1f4e79" rx="5"/>
+  <text x="204" y="202" text-anchor="middle" class="hd">能力层</text>
+  <rect x="262" y="168" width="86" height="28" class="bx"/><text x="305" y="186" text-anchor="middle" class="bt">NLU 解析</text>
+  <rect x="356" y="168" width="86" height="28" class="bx"/><text x="399" y="186" text-anchor="middle" class="bt">约束排程</text>
+  <rect x="450" y="168" width="86" height="28" class="bx"/><text x="493" y="186" text-anchor="middle" class="bt">工具路由</text>
+  <rect x="544" y="168" width="86" height="28" class="bx"/><text x="587" y="186" text-anchor="middle" class="bt">记忆反思</text>
+  <rect x="638" y="168" width="84" height="28" class="bx"/><text x="680" y="186" text-anchor="middle" class="bt">附件解析</text>
+  <rect x="262" y="202" width="86" height="28" class="bx" style="fill:#e8f6f8;stroke:#7fc4ce"/><text x="305" y="220" text-anchor="middle" class="bt" style="fill:#0e7490">偏好学习</text>
+  <rect x="356" y="202" width="86" height="28" class="bx" style="fill:#e8f6f8;stroke:#7fc4ce"/><text x="399" y="220" text-anchor="middle" class="bt" style="fill:#0e7490">临期提醒</text>
+  <text x="452" y="221" class="tag">创新模块（青色）</text>
+
+  <!-- 工具层 -->
+  <rect x="150" y="254" width="580" height="76" class="lay"/>
+  <rect x="158" y="262" width="92" height="60" fill="#1f4e79" rx="5"/>
+  <text x="204" y="296" text-anchor="middle" class="hd">工具层</text>
+  <rect x="262" y="266" width="108" height="26" class="bx"/><text x="316" y="283" text-anchor="middle" class="bt">calendar ×3</text>
+  <rect x="378" y="266" width="108" height="26" class="bx"/><text x="432" y="283" text-anchor="middle" class="bt">todo ×3</text>
+  <rect x="494" y="266" width="108" height="26" class="bx"/><text x="548" y="283" text-anchor="middle" class="bt">email ×2</text>
+  <rect x="610" y="266" width="108" height="26" class="bx"/><text x="664" y="283" text-anchor="middle" class="bt">expense ×3</text>
+  <text x="262" y="313" class="tag">每个工具 = JSON Schema 定义 + 执行实现，规则路径与模型路径共用</text>
+
+  <!-- 数据层 -->
+  <rect x="150" y="346" width="580" height="64" class="lay"/>
+  <rect x="158" y="354" width="92" height="48" fill="#1f4e79" rx="5"/>
+  <text x="204" y="382" text-anchor="middle" class="hd">数据层</text>
+  <text x="266" y="372" class="lb">SQLite · data/xinban.db　｜　6 张表：calendar_tasks / todos / email_drafts /</text>
+  <text x="266" y="391" class="lb">expenses / interactions / preference_events</text>
+
+  <!-- 外部 -->
+  <rect x="150" y="426" width="580" height="36" fill="#f7f9fb" stroke="#c9d3df" stroke-dasharray="5 4" rx="6"/>
+  <text x="266" y="449" class="lb">可选外部依赖：OpenAI 兼容大模型（DeepSeek deepseek-chat，temperature 0.3，超时 60s）</text>
+
+  <!-- 箭头 -->
+  <line x1="740" y1="36" x2="740" y2="88" stroke="#8899aa" marker-end="url(#ar)"/>
+  <line x1="740" y1="112" x2="740" y2="160" stroke="#8899aa" marker-end="url(#ar)"/>
+  <line x1="740" y1="204" x2="740" y2="258" stroke="#8899aa" marker-end="url(#ar)"/>
+  <line x1="740" y1="300" x2="740" y2="350" stroke="#8899aa" marker-end="url(#ar)"/>
+  <line x1="740" y1="392" x2="740" y2="428" stroke="#8899aa" stroke-dasharray="4 3" marker-end="url(#ar)"/>
+</svg>
+<figcaption>图 3-1　晓办 XinBan-Agent 六层架构。青色模块为本项目的三项创新机制，虚线表示可选依赖</figcaption>
+</figure>
+
+<h3>3.3 三条执行路径</h3>
+<p>
+一次用户输入进入 <code>chat()</code> 后，会依次经过三道关卡。
+<strong>第一道是安全红线</strong>，它先于一切逻辑执行，用正则匹配批量删除、清空、SQL 破坏类指令，
+命中即返回拦截说明并写入失败记忆，不产生任何写操作。
+<strong>第二道是模型路径</strong>，当且仅当检测到可用的 API Key 时启用：
+系统把用户输入、最近六轮对话、当前数据快照与附件上下文一起交给模型，
+模型可以连续发起工具调用，最多六轮；任意一轮出现异常、超时或参数非法，都会立刻跳出并降级。
+<strong>第三道是规则路径</strong>，它用 NLU 解析出结构化意图，交给排程器与工具路由完成确定性的执行链，
+最后经反思层汇总并落库。
+</p>
+<p>
+这一设计解决了课程演示中最常见的两个风险：一是评委现场没有网络或 Key 失效时，
+系统仍能完整展示"理解—排程—执行"的全过程；二是模型乱调用工具时，规则路径提供了一套行为基准，
+便于做对比实验（第八章的评估表即对比了两条路径的表现）。
+</p>
+
+<figure>
+<svg viewBox="0 0 740 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="三条执行路径决策流程图">
+  <defs>
+    <marker id="ar2" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto">
+      <path d="M0,1 L8,4.5 L0,8 z" fill="#7b8a99"/>
+    </marker>
+    <style>
+      .n{fill:#eef3f9;stroke:#9fb6cd;stroke-width:1.2;rx:6}
+      .nt{font-family:"Microsoft YaHei",sans-serif;font-size:12px;fill:#1f2937}
+      .cond{fill:#fff7e6;stroke:#e0b060;stroke-width:1.2}
+      .warn{fill:#fdeceb;stroke:#e8a19c;stroke-width:1.2}
+      .ok{fill:#eaf7ee;stroke:#8dc39c;stroke-width:1.2}
+      .et{font-family:"Microsoft YaHei",sans-serif;font-size:10.5px;fill:#6b7c8f}
+    </style>
+  </defs>
+
+  <rect x="20" y="18" width="150" height="44" class="n"/>
+  <text x="95" y="45" text-anchor="middle" class="nt">用户输入 / 附件</text>
+
+  <rect x="20" y="98" width="150" height="56" class="cond" rx="6"/>
+  <text x="95" y="122" text-anchor="middle" class="nt">安全红线检查</text>
+  <text x="95" y="140" text-anchor="middle" class="et">批量删除 · 清空 · SQL 破坏</text>
+
+  <rect x="20" y="200" width="150" height="44" class="warn" rx="6"/>
+  <text x="95" y="219" text-anchor="middle" class="nt">拦截并说明原因</text>
+  <text x="95" y="235" text-anchor="middle" class="et">不执行任何写操作</text>
+
+  <rect x="230" y="98" width="150" height="56" class="cond" rx="6"/>
+  <text x="305" y="122" text-anchor="middle" class="nt">模型是否可用？</text>
+  <text x="305" y="140" text-anchor="middle" class="et">API Key 有效且 LLM 已启用</text>
+
+  <rect x="230" y="200" width="150" height="56" class="n"/>
+  <text x="305" y="222" text-anchor="middle" class="nt">Function Calling</text>
+  <text x="305" y="240" text-anchor="middle" class="et">最多 6 轮：思考→调用→回填</text>
+
+  <rect x="440" y="200" width="150" height="56" class="n"/>
+  <text x="515" y="222" text-anchor="middle" class="nt">规则 NLU 解析</text>
+  <text x="515" y="240" text-anchor="middle" class="et">意图 / 时间 / 优先级 / 依赖</text>
+
+  <rect x="440" y="300" width="150" height="56" class="n"/>
+  <text x="515" y="322" text-anchor="middle" class="nt">排程 + 冲突检测</text>
+  <text x="515" y="340" text-anchor="middle" class="et">滑动窗口搜索候选时段</text>
+
+  <rect x="640" y="200" width="86" height="56" class="n"/>
+  <text x="683" y="222" text-anchor="middle" class="nt">工具链</text>
+  <text x="683" y="240" text-anchor="middle" class="et">11 个工具</text>
+
+  <rect x="620" y="120" width="120" height="44" class="ok" rx="6"/>
+  <text x="680" y="139" text-anchor="middle" class="nt">反思 + 记忆</text>
+  <text x="680" y="155" text-anchor="middle" class="et">写入 interactions</text>
+
+  <!-- 连线 -->
+  <line x1="95" y1="62" x2="95" y2="96" stroke="#7b8a99" marker-end="url(#ar2)"/>
+  <line x1="95" y1="154" x2="95" y2="198" stroke="#c0504d" marker-end="url(#ar2)"/>
+  <text x="102" y="180" class="et" fill="#c0504d">命中</text>
+  <line x1="170" y1="126" x2="228" y2="126" stroke="#7b8a99" marker-end="url(#ar2)"/>
+  <text x="176" y="119" class="et">通过</text>
+  <line x1="305" y1="154" x2="305" y2="198" stroke="#7b8a99" marker-end="url(#ar2)"/>
+  <text x="312" y="180" class="et">是</text>
+  <line x1="380" y1="126" x2="438" y2="126" stroke="#7b8a99" stroke-dasharray="4 3" marker-end="url(#ar2)"/>
+  <text x="386" y="119" class="et">否 / 异常降级</text>
+  <line x1="590" y1="228" x2="638" y2="228" stroke="#7b8a99" marker-end="url(#ar2)"/>
+  <line x1="515" y1="256" x2="515" y2="298" stroke="#7b8a99" marker-end="url(#ar2)"/>
+  <line x1="590" y1="328" x2="660" y2="166" stroke="#7b8a99" marker-end="url(#ar2)"/>
+  <line x1="683" y1="200" x2="683" y2="166" stroke="#7b8a99" marker-end="url(#ar2)"/>
+  <line x1="305" y1="200" x2="305" y2="166" stroke="#7b8a99" marker-end="url(#ar2)"/>
+  <line x1="380" y1="120" x2="620" y2="120" stroke="#7b8a99" marker-end="url(#ar2)"/>
+</svg>
+<figcaption>图 3-2　三条执行路径与降级关系。虚线表示模型不可用或调用异常时的自动降级</figcaption>
+</figure>
+
+<h3>3.4 技术选型与理由</h3>
+<table>
+  <thead><tr><th style="width:18%">技术</th><th style="width:26%">用途</th><th style="width:56%">选型理由</th></tr></thead>
+  <tbody>
+  <tr><td>Python 3.10</td><td>主语言</td><td>类型标注语法完善，生态覆盖文档解析、数据处理与 LLM SDK，课程环境易复现</td></tr>
+  <tr><td>Streamlit</td><td>Web 界面</td><td>纯 Python 即可构建交互页面，支持聊天输入与文件上传，适合以服务端状态为中心的智能体演示</td></tr>
+  <tr><td>SQLite</td><td>持久化</td><td>零部署、单文件、支持事务与外键，足以支撑个人级数据量与答辩现场演示</td></tr>
+  <tr><td>OpenAI 兼容协议</td><td>模型接入</td><td>一套代码可切换 DeepSeek、通义、本地 vLLM 等，避免供应商锁定</td></tr>
+  <tr><td>pypdf / python-docx / openpyxl / Pillow</td><td>附件解析</td><td>覆盖学生最常见的四类材料，均为纯 Python 实现，无系统级依赖</td></tr>
+  <tr><td>Streamlit AppTest</td><td>界面测试</td><td>以无头方式驱动页面并断言异常为空，可在命令行完成回归验证</td></tr>
+  </tbody>
+</table>
+
+<h3>3.5 代码组织</h3>
+<p>
+代码按层组织为 <code>src/agent</code>（编排与能力）、<code>src/tools</code>（工具）、<code>src/db</code>（数据）、
+<code>src/ui</code>（界面）、<code>tests</code>（验证）。新增一类事务只需在 <code>src/tools</code> 下实现
+<code>available_tools()</code> 与执行函数，并在 <code>ToolRouter</code> 中登记，规则路径与模型路径会同时获得该能力，
+不需要修改编排层代码——这是能力可扩展性的具体体现。
+</p>
+
+<!-- ==================== 第 4 章 ==================== -->
+<h2 id="c4">第四章　核心模块设计</h2>
+
+<h3>4.1 自然语言理解（NLU）</h3>
+<p>
+<code>NLUParser</code> 是规则路径的大脑，其输出是一个结构化的 <code>ParsedIntent</code> 对象，包含意图类型、
+置信度、任务列表、是否需要澄清以及澄清问题本身。它不做端到端的语义向量建模，
+而是采用"词典 + 规则 + 上下文启发"的工程化方案，原因是个人事务领域的表达高度收敛，
+规则方案在可解释性和确定性上远优于小样本模型，且能在无网络环境下稳定复现。
+</p>
+<p>解析流程分为五步，见图 4-1。</p>
+<ol>
+  <li><strong>意图分类：</strong>按关键词族判定为查询（"查一下""有哪些""齐不齐"）、创建（"帮我安排""加一个""记一下"）、更新（"延期""改到""完成后"）或排程（含明确时间点的创建）。命中多个族时按优先级与位置加权，得到 0–1 的置信度。</li>
+  <li><strong>时间解析：</strong>支持"今天/明天/后天""本周三/下周三""周五前""下个月初"以及"下午3点/15:00"等表达，统一归一化为 ISO 时间串；对只有日期没有时刻的截止类任务，默认补齐为当日 18:00。</li>
+  <li><strong>属性抽取：</strong>用关键词表判定优先级（"紧急""重要""必须"→ high，"有空""顺便"→ low）与类别（报告、邮件、报销、会议）。</li>
+  <li><strong>任务拆解与依赖：</strong>按标点与"然后/再/之后"等连接词切分子句，同时识别"先…再…""等…之后"这类顺序关系，写入 <code>depends_on</code> 字段，为后续排程提供时序约束。</li>
+  <li><strong>澄清判定：</strong>当置信度低于阈值、或检测到"有空的时候""弄一下"这类无指代对象的表达时，置 <code>needs_clarification</code> 为真，并生成带选项的追问，绝不进入工具层。</li>
+</ol>
+
+<figure>
+<svg viewBox="0 0 740 250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="NLU 解析流水线">
+  <defs>
+    <marker id="ar3" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto">
+      <path d="M0,1 L8,4.5 L0,8 z" fill="#7b8a99"/>
+    </marker>
+    <style>
+      .s{fill:#eef3f9;stroke:#9fb6cd;stroke-width:1.1;rx:6}
+      .st{font-family:"Microsoft YaHei",sans-serif;font-size:11.5px;fill:#1f2937}
+      .ss{font-family:"Microsoft YaHei",sans-serif;font-size:10px;fill:#6b7c8f}
+      .out{fill:#eaf7ee;stroke:#8dc39c;stroke-width:1.1;rx:6}
+      .cls{fill:#fff7e6;stroke:#e0b060;stroke-width:1.1;rx:6}
+    </style>
+  </defs>
+  <rect x="10" y="100" width="96" height="46" class="s"/>
+  <text x="58" y="120" text-anchor="middle" class="st">原始语句</text>
+  <text x="58" y="136" text-anchor="middle" class="ss">含口语与省略</text>
+
+  <rect x="130" y="100" width="96" height="46" class="s"/>
+  <text x="178" y="120" text-anchor="middle" class="st">意图分类</text>
+  <text x="178" y="136" text-anchor="middle" class="ss">查询/创建/更新</text>
+
+  <rect x="250" y="100" width="96" height="46" class="s"/>
+  <text x="298" y="120" text-anchor="middle" class="st">时间归一</text>
+  <text x="298" y="136" text-anchor="middle" class="ss">相对 → ISO</text>
+
+  <rect x="370" y="100" width="96" height="46" class="s"/>
+  <text x="418" y="120" text-anchor="middle" class="st">属性抽取</text>
+  <text x="418" y="136" text-anchor="middle" class="ss">优先级 / 类别</text>
+
+  <rect x="490" y="100" width="96" height="46" class="s"/>
+  <text x="538" y="120" text-anchor="middle" class="st">拆解与依赖</text>
+  <text x="538" y="136" text-anchor="middle" class="ss">先…再… → 边</text>
+
+  <rect x="620" y="34" width="110" height="44" class="out"/>
+  <text x="675" y="52" text-anchor="middle" class="st">结构化意图</text>
+  <text x="675" y="68" text-anchor="middle" class="ss">置信度 ≥ 阈值</text>
+
+  <rect x="620" y="166" width="110" height="44" class="cls"/>
+  <text x="675" y="184" text-anchor="middle" class="st">澄清追问</text>
+  <text x="675" y="200" text-anchor="middle" class="ss">不进工具层</text>
+
+  <line x1="106" y1="123" x2="128" y2="123" stroke="#7b8a99" marker-end="url(#ar3)"/>
+  <line x1="226" y1="123" x2="248" y2="123" stroke="#7b8a99" marker-end="url(#ar3)"/>
+  <line x1="346" y1="123" x2="368" y2="123" stroke="#7b8a99" marker-end="url(#ar3)"/>
+  <line x1="466" y1="123" x2="488" y2="123" stroke="#7b8a99" marker-end="url(#ar3)"/>
+  <line x1="586" y1="118" x2="660" y2="80" stroke="#7b8a99" marker-end="url(#ar3)"/>
+  <line x1="586" y1="130" x2="660" y2="164" stroke="#7b8a99" marker-end="url(#ar3)"/>
+  <text x="600" y="92" class="ss" fill="#4b5563">高置信</text>
+  <text x="594" y="160" class="ss" fill="#b45309">低置信 / 缺参数</text>
+</svg>
+<figcaption>图 4-1　NLU 五步解析流水线与双出口（结构化意图 / 澄清追问）</figcaption>
+</figure>
+
+<p>
+举例说明：输入"下周三前把出差报销搞定，周五前给导师发论文初稿"会被切为两个子句。
+第一句命中创建族，时间解析为下周三 18:00，类别判定为报销，优先级默认为中；
+第二句同样命中创建族，时间为本周五 18:00，类别为报告，因出现"论文初稿"这一强截止性名词而提升为高优先级。
+两条任务在排程阶段会按照优先级降序处理，高优先级先占用优质时段。
+</p>
+
+<h3>4.2 约束排程引擎</h3>
+<p>
+排程问题可以形式化为一个带偏好目标的约束满足问题：给定任务集合 <em>T</em>，每个任务有截止时间 <em>d</em>、
+时长 <em>p</em>、优先级，以及一批已占用的时间区间 <em>B</em>，
+要求为每个任务选择一个开始时间 <em>s</em>，使 <em>[s, s+p)</em> 与 <em>B</em> 不重叠，并最大化总偏好分。
+考虑到个人事务规模极小（通常个位数任务、几十个日程），且用户需要即时反馈，
+系统没有采用重量级的 CP-SAT 求解器，而是实现了<strong>区间重叠判定 + 滑动窗口启发式搜索</strong>的组合方案。
+</p>
+<p>
+冲突检测采用最简洁的区间代数：两个半开区间重叠当且仅当
+<code>not (new_end &lt;= old_start or new_start &gt;= old_end)</code>，
+一次检测的复杂度为 O(n)，n 为已有日程数量。这一判据同时用于"原始截止时间是否可用"以及候选时段的逐个校验。
+</p>
+<p>
+候选生成采用固定步长滑动：在目标日期前后各一天、共五天范围内，
+每天从 08:00 扫描到 22:00，步长 30 分钟，逐个评估"是否冲突"与"偏好分"，
+然后按分数降序取前若干个无冲突候选。为了在同等可行解中优先选择用户更可能接受的时间，
+偏好分由三部分构成：基础时间窗分值（上午与下午各 100、傍晚 60、全天 40）、
+用户显式指定的偏好窗加成 50、以及第五章介绍的偏好学习权重；
+无冲突额外加 200，每个冲突扣 50，周末扣 20。这一加权方式使得"无冲突"成为强约束（分值差异足够大），
+而"何时更合适"成为弱约束（用于排序）。
+</p>
+
+<figure>
+<svg viewBox="0 0 740 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="排程滑动窗口搜索示意图">
+  <style>
+    .ax{stroke:#c9d3df;stroke-width:1}
+    .hr{font-family:"Cascadia Mono",monospace;font-size:10px;fill:#8899aa}
+    .busy{fill:#f3d6d4;stroke:#c0504d;stroke-width:1;rx:3}
+    .free{fill:#eaf7ee;stroke:#8dc39c;stroke-width:1;stroke-dasharray:4 3;rx:3}
+    .pick{fill:#1f4e79;rx:3;opacity:.9}
+    .bt{font-family:"Microsoft YaHei",sans-serif;font-size:10.5px;fill:#7a3b38}
+    .gt{font-family:"Microsoft YaHei",sans-serif;font-size:10.5px;fill:#2f6b45}
+    .wt{font-family:"Microsoft YaHei",sans-serif;font-size:11px;fill:#fff}
+    .cap{font-family:"Microsoft YaHei",sans-serif;font-size:11px;fill:#4b5563}
+    .dn{font-family:"Microsoft YaHei",sans-serif;font-size:11px;fill:#1f4e79;font-weight:600}
+  </style>
+
+  <text x="14" y="24" class="cap">目标日（次日）08:00–22:00 时间轴，步长 30 分钟逐格滑动，逐格判定是否与已有日程重叠</text>
+
+  <!-- 时间轴 -->
+  <line x1="40" y1="150" x2="710" y2="150" class="ax"/>
+  <g class="hr">
+    <text x="34" y="168">08</text><text x="102" y="168">10</text><text x="170" y="168">12</text>
+    <text x="238" y="168">14</text><text x="306" y="168">16</text><text x="374" y="168">18</text>
+    <text x="442" y="168">20</text><text x="510" y="168">22</text>
+  </g>
+  <g stroke="#e2e8f0">
+    <line x1="40" y1="142" x2="40" y2="158"/><line x1="108" y1="142" x2="108" y2="158"/>
+    <line x1="176" y1="142" x2="176" y2="158"/><line x1="244" y1="142" x2="244" y2="158"/>
+    <line x1="312" y1="142" x2="312" y2="158"/><line x1="380" y1="142" x2="380" y2="158"/>
+    <line x1="448" y1="142" x2="448" y2="158"/><line x1="516" y1="142" x2="516" y2="158"/>
+  </g>
+
+  <!-- 已占用 -->
+  <rect x="40" y="112" width="68" height="30" class="busy"/>
+  <text x="52" y="132" class="bt">组会 09:00–11:00</text>
+  <rect x="244" y="112" width="68" height="30" class="busy"/>
+  <text x="252" y="132" class="bt">答辩 15:00–17:00</text>
+
+  <!-- 候选 -->
+  <rect x="176" y="72" width="41" height="26" class="free"/>
+  <text x="158" y="66" class="gt">候选 A　13:00（偏好 100）</text>
+  <rect x="380" y="72" width="41" height="26" class="free"/>
+  <text x="372" y="66" class="gt">候选 B　17:30（偏好 60）</text>
+  <rect x="516" y="72" width="41" height="26" class="free"/>
+  <text x="500" y="66" class="gt">候选 C　20:00（偏好 45）</text>
+
+  <!-- 选择 -->
+  <rect x="176" y="188" width="41" height="26" class="pick"/>
+  <text x="180" y="206" class="wt">采纳</text>
+  <text x="120" y="240" class="dn">最终选择：13:00–14:00（无冲突 + 上午/下午高效窗 + 学习权重加成）</text>
+  <text x="120" y="262" class="cap">评分 = 基础窗 100 + 学习权重 + 无冲突 200 − 冲突数×50 − 周末 20</text>
+</svg>
+<figcaption>图 4-2　滑动窗口候选搜索与偏好打分。红色为已占用区间，绿色为可行候选，深蓝为最终采纳</figcaption>
+</figure>
+
+<h3>4.3 工具路由与函数调用</h3>
+<p>
+工具层是"理解"与"执行"之间的唯一桥梁。每个工具以三元组形式定义：名称、自然语言描述、JSON Schema 参数，
+并以统一的 <code>available_tools()</code> 接口暴露给路由层。全系统共 11 个工具，
+分为日程（<code>calendar_add</code> / <code>calendar_query</code> / <code>calendar_conflict_check</code>）、
+待办（<code>todo_add</code> / <code>todo_update</code> / <code>todo_list</code>）、
+邮件（<code>email_draft</code> / <code>email_list_drafts</code>）、
+账单（<code>expense_add</code> / <code>expense_list</code> / <code>expense_checklist</code>）四组。
+</p>
+<p>
+路由层 <code>ToolRouter</code> 承担三种职责。其一是<strong>归一化派发</strong>：把"工具名 + 参数"统一映射到具体实现，
+屏蔽模型路径与规则路径的差异。其二是<strong>规则路由</strong>：在没有模型时，依据 NLU 的意图与关键词
+生成确定的工具调用链，例如"帮我起草一封给导师的邮件"会依次触发 <code>todo_add</code>（登记待办）与
+<code>email_draft</code>（生成草稿）。其三是<strong>参数守卫</strong>：对模型给出的参数做类型与枚举校验，
+非法参数不抛异常而是返回结构化错误，让模型在下一轮自行修正——这比直接中断更符合函数调用的协作语义。
+</p>
+
+<h3>4.4 记忆与反思</h3>
+<p>
+<code>MemoryLayer</code> 记录每一次交互：用户输入、智能体输出、解析出的意图、执行的工具调用（JSON）、
+成功与否，以及反思文本。反射机制 <code>reflect()</code> 在每轮执行后汇总四类信号：
+执行失败的调用、被安全红线拦截的请求、即将到期或已逾期的任务、以及存在连续延期的任务，
+生成面向用户的"问题清单"。这一设计让系统不仅能执行，还能在下一次对话的开头主动提示风险，
+是第五章"主动提醒"能力的数据基础。
+</p>
+<p>
+此外记忆层还承担对话窗口的管理职责：在大模型路径下只保留最近六轮上下文，
+既控制了 token 成本，也避免了长对话中早期指令被反复引用而导致的错误累积。
+</p>
+
+<h3>4.5 附件解析</h3>
+<p>
+<code>attachment.py</code> 支持 txt / md / csv / pdf / docx / xlsx 与常见图片格式，
+解析后统一为 <code>Attachment</code> 结构（含名称、类型、字节数、提取文本、错误信息）。
+为保护上下文预算，模块设置了三重上限：单文件 10 MB、单文件提取 8000 字、全部附件合计 20000 字，
+超限时截断并显式标注"内容过长已截断"，而不是静默丢弃。
+图片走两条通道：若配置了视觉模型（<code>LLM_VISION=true</code>），则以 data URL 形式交给模型；
+否则降级为"仅记录文件名与尺寸"的文字描述，并在回复中如实告知用户当前模式的限制。
+</p>
+
+<h3>4.6 大模型接入与降级</h3>
+<p>
+<code>LLMClient</code> 基于 OpenAI 兼容协议实现，配置项全部集中在 <code>src/config.py</code>：
+默认 <code>deepseek-chat</code>、温度 0.3、超时 60 秒。
+<code>LLMAgent</code> 负责多轮工具调用循环，常量 <code>MAX_STEPS = 6</code> 限定最多六轮"思考—调用—回填"，
+<code>MAX_HISTORY_TURNS = 6</code> 限定上下文轮数。为降低现场演示风险，系统支持
+<strong>运行时热切换</strong>：用户在"运行状态"页临时填入 Key 后，
+<code>reconfigure_llm()</code> 会重建客户端与智能体实例，Key 只存在于内存，不写磁盘。
+任意一次调用抛出异常，编排层都会捕获并置 <code>last_llm_error</code>，随后无缝转入规则路径，
+用户感知到的只是"这次回答更结构化"，而不是一个报错弹窗。
+</p>
+
+<!-- ==================== 第 5 章 ==================== -->
+<h2 id="c5">第五章　创新机制设计</h2>
+
+<div class="lead">
+本章是项目的核心贡献。三个机制并非孤立的功能点，而是围绕同一个命题展开：
+<strong>当约束无法完美满足时，智能体如何与用户协商，并从协商结果中持续变聪明。</strong>
+多方案协商负责"把选择权交回用户"，延期链识别负责"在失败发生前介入"，
+偏好学习负责"把用户的选择沉淀为系统的先验"。
+</div>
+
+<h3>5.1 创新一：多方案冲突协商</h3>
+<h4>5.1.1 问题动机</h4>
+<p>
+传统排程工具面对冲突只有两种反应：要么报错"该时段已被占用"，要么悄悄挪到最近的空档。
+前者把决策成本推回给用户却不提供任何信息，后者更糟——系统替用户做了决定，
+而用户并不知道这个决定牺牲了什么（可能是把高优先级任务挪到了一个精力低谷，也可能是排到了周末）。
+在真实的个人事务场景里，"最优解"往往不存在，存在的是若干个各有代价的可行解。
+因此本机制的出发点是：<strong>把隐式的权衡显式化，让用户在知情的前提下选择。</strong>
+</p>
+
+<h4>5.1.2 算法设计</h4>
+<p>
+实现位于 <code>ConstraintScheduler.build_negotiation_plans()</code>。算法分为四步：
+</p>
+<ol>
+  <li><strong>候选枚举：</strong>沿用 4.2 的滑动窗口，在目标日期前后各一天共五天、每天 08:00–22:00、步长 30 分钟，
+  为每个合法起点计算四个维度的分数并记录冲突数。</li>
+  <li><strong>分组去重：</strong>以"日期 + 时间窗"为键聚合，每组只保留综合分最高的一个候选。
+  这一步是关键设计——它保证最终给出的方案是<strong>用户可感知的不同选择</strong>，
+  而不是把同一天上午的 09:00、09:30、10:00 三个几乎相同的时段并排展示，造成"看起来有选择其实没有"的假象。</li>
+  <li><strong>四维打分：</strong>每个候选在四个维度上被独立评分（0–100）。</li>
+  <li><strong>理由生成：</strong>依据各维度分值自动生成"推荐理由"与"需要权衡"两类文字，
+  并在全部方案中标注一个推荐项。</li>
+</ol>
+
+<table>
+  <thead><tr><th style="width:16%">维度</th><th style="width:10%">权重</th><th style="width:74%">计算方式与含义</th></tr></thead>
+  <tbody>
+  <tr><td>时间偏好</td><td>35%</td><td>基础窗分值（上午/下午 100、傍晚 72、夜间 45）叠加偏好学习权重，反映"你在这个时段状态是否更好"</td></tr>
+  <tr><td>截止匹配</td><td>25%</td><td>按候选结束时间与截止时间的余量打分：逾期 0 分、余量 ≤1 天 95 分、≤3 天 90 分、更远 75 分；高优先级拖延扣 10 分，低优先级挤占临期时段也扣 10 分</td></tr>
+  <tr><td>冲突风险</td><td>30%</td><td>无冲突 100 分，每个冲突扣 60 分；无冲突但前后间隔不足 15 分钟时降为 80 分，用于提示"能排但很紧"</td></tr>
+  <tr><td>依赖满足</td><td>10%</td><td>若存在前置任务且当前时段晚于前置截止时间记 100 分，否则 55 分；无依赖记 90 分</td></tr>
+  </tbody>
+</table>
+
+<p>
+最终综合分为四维加权之和，按降序取前三个，编号为方案 A / B / C，其中 A 标注为推荐。
+值得注意的是"冲突风险"被赋予了与"时间偏好"接近的权重，
+因为对个人事务而言，一个需要改动他人日程的方案，实际代价远高于"时间稍差但完全无冲突"的方案。
+</p>
+
+<figure>
+<svg viewBox="0 0 740 330" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="三个协商方案的四维打分对比">
+  <style>
+    .ttl{font-family:"Microsoft YaHei",sans-serif;font-size:12px;fill:#1f4e79;font-weight:600}
+    .lb{font-family:"Microsoft YaHei",sans-serif;font-size:11px;fill:#4b5563}
+    .vl{font-family:"Cascadia Mono",monospace;font-size:10.5px;fill:#334155}
+    .tr{fill:#eef2f6}
+    .note{font-family:"Microsoft YaHei",sans-serif;font-size:10.5px;fill:#6b7c8f}
+  </style>
+
+  <!-- 列标题 -->
+  <text x="20" y="24" class="ttl">方案 A｜12-15 周二 上午 13:00–14:00　综合 92.4 ⭐推荐</text>
+  <text x="20" y="126" class="ttl">方案 B｜12-15 周二 傍晚 17:30–18:30　综合 81.0</text>
+  <text x="20" y="228" class="ttl">方案 C｜12-16 周三 上午 09:00–10:00　综合 78.6</text>
+
+  <!-- A -->
+  <text x="20" y="46" class="lb">时间偏好</text><rect x="78" y="35" width="300" height="14" class="tr"/><rect x="78" y="35" width="300" height="14" fill="#1f4e79" rx="2"/>
+  <text x="386" y="46" class="vl">100</text>
+  <text x="20" y="66" class="lb">截止匹配</text><rect x="78" y="55" width="300" height="14" class="tr"/><rect x="78" y="55" width="285" height="14" fill="#2f7ba8" rx="2"/>
+  <text x="371" y="66" class="vl">95</text>
+  <text x="20" y="86" class="lb">冲突风险</text><rect x="78" y="75" width="300" height="14" class="tr"/><rect x="78" y="75" width="300" height="14" fill="#3f97b0" rx="2"/>
+  <text x="386" y="86" class="vl">100</text>
+  <text x="20" y="106" class="lb">依赖满足</text><rect x="78" y="95" width="300" height="14" class="tr"/><rect x="78" y="95" width="270" height="14" fill="#5cb3c4" rx="2"/>
+  <text x="356" y="106" class="vl">90</text>
+
+  <!-- B -->
+  <text x="20" y="148" class="lb">时间偏好</text><rect x="78" y="137" width="300" height="14" class="tr"/><rect x="78" y="137" width="216" height="14" fill="#1f4e79" rx="2"/>
+  <text x="302" y="148" class="vl">72</text>
+  <text x="20" y="168" class="lb">截止匹配</text><rect x="78" y="157" width="300" height="14" class="tr"/><rect x="78" y="157" width="270" height="14" fill="#2f7ba8" rx="2"/>
+  <text x="356" y="168" class="vl">90</text>
+  <text x="20" y="188" class="lb">冲突风险</text><rect x="78" y="177" width="300" height="14" class="tr"/><rect x="78" y="177" width="240" height="14" fill="#3f97b0" rx="2"/>
+  <text x="326" y="188" class="vl">80</text>
+  <text x="20" y="208" class="lb">依赖满足</text><rect x="78" y="197" width="300" height="14" class="tr"/><rect x="78" y="197" width="270" height="14" fill="#5cb3c4" rx="2"/>
+  <text x="356" y="208" class="vl">90</text>
+
+  <!-- C -->
+  <text x="20" y="250" class="lb">时间偏好</text><rect x="78" y="239" width="300" height="14" class="tr"/><rect x="78" y="239" width="300" height="14" fill="#1f4e79" rx="2"/>
+  <text x="386" y="250" class="vl">100</text>
+  <text x="20" y="270" class="lb">截止匹配</text><rect x="78" y="259" width="300" height="14" class="tr"/><rect x="78" y="259" width="225" height="14" fill="#2f7ba8" rx="2"/>
+  <text x="311" y="270" class="vl">75</text>
+  <text x="20" y="290" class="lb">冲突风险</text><rect x="78" y="279" width="300" height="14" class="tr"/><rect x="78" y="279" width="240" height="14" fill="#3f97b0" rx="2"/>
+  <text x="326" y="290" class="vl">80</text>
+  <text x="20" y="310" class="lb">依赖满足</text><rect x="78" y="299" width="300" height="14" class="tr"/><rect x="78" y="299" width="165" height="14" fill="#5cb3c4" rx="2"/>
+  <text x="251" y="310" class="vl">55</text>
+</svg>
+<figcaption>图 5-1　三个候选方案的四维打分对比（示意数据）。A 时间最优且无冲突，B 缓冲偏紧，C 需等待前置依赖</figcaption>
+</figure>
+
+<p>
+每个方案除了分数，还会生成可直接阅读的说明。<strong>推荐理由</strong>用于强化该方案的优势，
+例如"位于上午高效时段，精力更集中""与现有日程完全不冲突""与你近期偏好一致（上午 学习权重 +30）"；
+<strong>需要权衡</strong>用于暴露代价，例如"傍晚时段并非你状态最好的时间窗""前后日程间隔不足 15 分钟，缓冲偏紧"
+"安排得比较早，若中途有变化需要重新调整""落在周末，若是工作事务需确认是否合适"。
+当某方案既无明显优势也无明显代价时，系统会显式写入"综合评分最高的可行时段"与"暂无明显取舍"，
+避免出现空白条目导致用户误以为信息缺失。
+</p>
+
+<h4>5.1.3 与前人做法的差异</h4>
+<p>
+主流日历应用给出的替代建议本质是"最近可用时段"，即只做了可行性过滤，没有做多目标评价；
+部分 Agent 产品会用一个笼统的"最佳时间"包装模型的主观判断，用户无从验证。
+本机制的差异在于三点：<strong>维度显式</strong>（四个维度可被单独质疑和调整权重）、
+<strong>去重后的真选择</strong>（方案之间差异可感知）、<strong>采纳即学习</strong>（用户的选择会回流到偏好模型，
+见 5.3）。这使得"协商"成为一个可度量、可迭代的闭环，而不是一次性的界面装饰。
+</p>
+
+<h3>5.2 创新二：临期主动提醒与延期链识别</h3>
+<h4>5.2.1 问题动机</h4>
+<p>
+个人事务管理中最常见的失败模式不是"忘记添加"，而是"添加了却一直没做"。
+现有工具普遍提供到期提醒，但提醒的粒度是"单条任务"，无法识别<strong>行为模式</strong>：
+一条任务被延期三次，说明问题不在这条任务的截止时间设得不对，而在于任务的颗粒度超出了用户当前的执行能力。
+如果系统只是第四次提醒"该任务明天到期"，它实际上在助推第五次延期。
+因此本机制要做的不是"提醒得更响"，而是<strong>在正确的时间点提出正确的建议</strong>。
+</p>
+
+<h4>5.2.2 设计</h4>
+<p>
+实现位于 <code>ReminderEngine</code>。<code>scan()</code> 方法遍历全部未完成待办，对每条有截止时间的任务计算
+剩余天数 <code>days_left</code>，并按三档归类：
+<code>days_left &lt; 0</code> 为已逾期，<code>0 ≤ days_left ≤ 3</code> 为临期，其余不提示。
+同时读取 <code>postpone_count</code> 字段，凡 ≥ 2 的任务进入"延期链"集合，
+并按延期次数降序排列。扫描结果包含结构化的三类清单、一段人类可读的摘要，以及一个 <code>has_risk</code> 布尔量，
+供界面决定是否显示横幅、供模型决定是否在回答开头主动提示。
+</p>
+<p>
+建议文本按延期次数分级，这一分级是整个机制的核心：
+</p>
+<table>
+  <thead><tr><th style="width:18%">延期次数</th><th style="width:20%">判定</th><th style="width:62%">给出的建议</th></tr></thead>
+  <tbody>
+  <tr><td>0（但已逾期）</td><td>一次性失误</td><td>今天先完成最小可交付版本，完成后立即标记完成，避免拖成连续延期</td></tr>
+  <tr><td>2–3</td><td>颗粒度偏大</td><td>按类别给出具体拆解：报销类先拍照归档再统一提交；报告类先列提纲再写 300 字；邮件类先发三行正文</td></tr>
+  <tr><td>≥ 4</td><td>意愿或可行性问题</td><td>要求用户在"拆成三个 ≤30 分钟的小步骤"与"正式降级或放弃"之间二选一，不再允许无条件延期</td></tr>
+  </tbody>
+</table>
+<p>
+第三档的设计有意引入了"允许放弃"这一出口。多数工具默认所有任务都必须完成，但真实情况是
+部分任务在延期四次之后已经失去价值，继续保留只会持续污染待办列表并制造焦虑。
+把"放弃"变成一个被系统正式承认的选项，是本机制与传统提醒最重要的理念差别。
+</p>
+
+<figure>
+<svg viewBox="0 0 740 250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="延期链识别与分级建议">
+  <defs>
+    <marker id="ar4" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto">
+      <path d="M0,1 L8,4.5 L0,8 z" fill="#9aa7b4"/>
+    </marker>
+    <style>
+      .dot{fill:#fff;stroke:#9fb6cd;stroke-width:1.6}
+      .on{fill:#e8743b;stroke:#c2571f;stroke-width:1.6}
+      .lb{font-family:"Microsoft YaHei",sans-serif;font-size:10.5px;fill:#4b5563}
+      .nm{font-family:"Microsoft YaHei",sans-serif;font-size:11px;fill:#1f2937}
+      .cd{font-family:"Microsoft YaHei",sans-serif;font-size:10px;fill:#6b7c8f}
+      .bx{fill:#fff;stroke:#e2e8f0;stroke-width:1;rx:6}
+      .t1{fill:#fff7e6;stroke:#e0b060;rx:6}
+      .t2{fill:#fdeceb;stroke:#e8a19c;rx:6}
+      .t0{fill:#eaf7ee;stroke:#8dc39c;rx:6}
+    </style>
+  </defs>
+
+  <text x="16" y="22" class="nm">任务 #7「整理实验数据」的延期链（postpone_count 随每次延期累加）</text>
+
+  <line x1="40" y1="70" x2="700" y2="70" stroke="#dbe3ec" stroke-width="1.4"/>
+  <circle cx="70" cy="70" r="8" class="dot"/><text x="70" y="52" text-anchor="middle" class="lb">创建</text><text x="70" y="94" text-anchor="middle" class="cd">12-08</text>
+  <circle cx="210" cy="70" r="8" class="dot"/><text x="210" y="52" text-anchor="middle" class="lb">延期①</text><text x="210" y="94" text-anchor="middle" class="cd">12-10</text>
+  <circle cx="350" cy="70" r="8" class="on"/><text x="350" y="52" text-anchor="middle" class="lb">延期②</text><text x="350" y="94" text-anchor="middle" class="cd">12-12</text>
+  <circle cx="490" cy="70" r="8" class="on"/><text x="490" y="52" text-anchor="middle" class="lb">延期③</text><text x="490" y="94" text-anchor="middle" class="cd">12-14</text>
+  <circle cx="630" cy="70" r="8" class="dot" stroke-dasharray="3 2"/><text x="630" y="52" text-anchor="middle" class="lb">今天</text><text x="630" y="94" text-anchor="middle" class="cd">12-16</text>
+
+  <rect x="30" y="118" width="182" height="82" class="t0"/>
+  <text x="44" y="140" class="nm">0 次 · 未逾期</text>
+  <text x="44" y="160" class="cd">正常状态，不打扰</text>
+  <text x="44" y="178" class="cd">仅进入临期扫描</text>
+
+  <rect x="228" y="118" width="182" height="82" class="t1"/>
+  <text x="242" y="140" class="nm">2–3 次 · 颗粒度偏大</text>
+  <text x="242" y="160" class="cd">按类别给拆解建议</text>
+  <text x="242" y="178" class="cd">（报销/报告/邮件分策）</text>
+
+  <rect x="426" y="118" width="284" height="82" class="t2"/>
+  <text x="440" y="140" class="nm">≥ 4 次 · 意愿或可行性问题</text>
+  <text x="440" y="160" class="cd">二选一：拆成 3 个 ≤30 分钟步骤，或正式降级/放弃</text>
+  <text x="440" y="178" class="cd">不再允许无条件延期</text>
+
+  <line x1="334" y1="104" x2="334" y2="116" stroke="#9aa7b4" marker-end="url(#ar4)"/>
+  <line x1="490" y1="104" x2="520" y2="116" stroke="#9aa7b4" marker-end="url(#ar4)"/>
+</svg>
+<figcaption>图 5-2　延期链识别：<code>postpone_count</code> 驱动三档分级建议，第三档引入"允许放弃"出口</figcaption>
+</figure>
+
+<h4>5.2.3 主动性如何体现</h4>
+<p>
+该机制不是被动的"打开页面才计算"，而是接入到两个主动通道。
+其一，智能助手的系统上下文快照会附带"【主动提醒】"段落与最多三条最紧急任务，
+使模型在回答任何问题时都具备风险意识，例如用户问"今天有什么安排"时，
+模型会顺带指出"另外有一条报销已逾期两天"。
+其二，事务看板新增"提醒"标签页，以横幅 + 明细表 + 快捷操作（标记完成 / 延期到明天）的形式呈现，
+延期操作会真实调用 <code>postpone_todo()</code> 累加计数，从而形成闭环——用户在系统内完成的每一次延期，
+都会成为下一次"是否该拆解"的判据。
+</p>
+
+<h3>5.3 创新三：基于采纳行为的偏好学习</h3>
+<h4>5.3.1 问题动机</h4>
+<p>
+排程器的偏好窗（上午 100、下午 100、傍晚 60）是一个<strong>群体先验</strong>，
+但每个人的作息差异极大：有人晚上效率最高，有人只在早晨能专注。
+若系统长期用同一套默认值，用户会不断手动修改系统推荐的时间，
+而这些修改行为本身包含了极其明确的偏好信号——用户之所以改，正是因为他不同意系统的判断。
+本机制就是把这些被浪费掉的信号收集起来，反向修正先验。
+</p>
+
+<h4>5.3.2 学习算法</h4>
+<p>
+实现位于 <code>PreferenceLearner</code>。由于没有显式评分、样本量也极小（个人场景通常几十到几百次），
+系统没有采用监督学习，而是使用<strong>在线频率统计 + 基线偏离映射</strong>这一轻量方案：
+每发生一次采纳，就在 <code>preference_events</code> 表中写入一条事件，
+记录命中的时间窗、星期与起始小时；权重计算时统计各时间窗的采纳次数占比，
+以均分 25% 为基线，用 <code>权重 = clip((占比 − 0.25) × 80, −20, +40)</code> 映射为排程加分。
+乘以 80 是为了让"占比从 25% 提升到 75%"这类显著偏好能够产生足以改变排序结果的权重（+40），
+而 clip 上下界则防止早期样本过少时出现极端值——例如第一次采纳上午就得到无限高的权重。
+</p>
+
+<figure>
+<svg viewBox="0 0 740 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="偏好学习的权重更新示意">
+  <style>
+    .ax{stroke:#c9d3df;stroke-width:1}
+    .tk{font-family:"Cascadia Mono",monospace;font-size:10px;fill:#8899aa}
+    .lb{font-family:"Microsoft YaHei",sans-serif;font-size:11px;fill:#334155}
+    .bar{fill:#1f4e79}
+    .bar2{fill:#9fc0d6}
+    .note{font-family:"Microsoft YaHei",sans-serif;font-size:10.5px;fill:#6b7c8f}
+    .fml{font-family:"Cascadia Mono",monospace;font-size:11px;fill:#0e7490}
+  </style>
+
+  <text x="16" y="22" class="lb">统计口径：近 500 条采纳事件，时间窗占比相对 25% 基线的偏离</text>
+
+  <!-- 坐标轴 -->
+  <line x1="90" y1="230" x2="620" y2="230" class="ax"/>
+  <line x1="90" y1="60" x2="90" y2="230" class="ax"/>
+  <text x="52" y="120" class="note">权重</text>
+  <text x="30" y="76" class="tk">+40</text>
+  <text x="38" y="230" class="tk">0</text>
+  <text x="30" y="272" class="tk">−20</text>
+  <line x1="86" y1="252" x2="94" y2="252" class="ax"/>
+  <line x1="86" y1="196" x2="94" y2="196" class="ax"/>
+  <text x="66" y="200" class="tk">+20</text>
+
+  <!-- 基线 -->
+  <line x1="90" y1="230" x2="620" y2="230" stroke="#e2e8f0" stroke-dasharray="5 4"/>
+  <line x1="90" y1="262" x2="620" y2="262" stroke="#f0d0ce" stroke-dasharray="5 4"/>
+  <text x="626" y="234" class="note">0 基线</text>
+  <text x="626" y="266" class="note">下限</text>
+
+  <!-- 柱 -->
+  <rect x="140" y="142" width="54" height="88" class="bar" rx="3"/>
+  <text x="167" y="134" text-anchor="middle" class="lb">上午 +30</text>
+  <text x="167" y="250" text-anchor="middle" class="tk">45%</text>
+
+  <rect x="250" y="172" width="54" height="58" class="bar" rx="3"/>
+  <text x="277" y="164" text-anchor="middle" class="lb">下午 +20</text>
+  <text x="277" y="250" text-anchor="middle" class="tk">35%</text>
+
+  <rect x="360" y="230" width="54" height="22" class="bar2" rx="3"/>
+  <text x="387" y="222" text-anchor="middle" class="lb">傍晚 −8</text>
+  <text x="387" y="250" text-anchor="middle" class="tk">15%</text>
+
+  <rect x="470" y="241" width="54" height="21" class="bar2" rx="3"/>
+  <text x="497" y="234" text-anchor="middle" class="lb">夜间 −16</text>
+  <text x="497" y="250" text-anchor="middle" class="tk">5%</text>
+
+  <rect x="90" y="278" width="530" height="1" fill="#e2e8f0"/>
+  <text x="92" y="296" class="fml">w(window) = clip( (share − 0.25) × 80 , −20 , +40 )　→ 直接加进排程评分</text>
+</svg>
+<figcaption>图 5-3　偏好学习权重：占比相对 25% 基线的偏离经线性映射后成为排程加分项（示意数据）</figcaption>
+</figure>
+
+<p>
+这套方案的工程优势非常明显：<strong>无需训练、无需标注、可实时更新、可完全解释</strong>。
+"运行状态"页会直接展示每个时间窗的采纳次数、占比与当前权重，
+用户看到"上午 45%、权重 +30"就能立刻理解系统为何总把任务排在上午，
+也可以据此判断是否需要清理历史记录（例如作息已经改变）。
+从课程知识单元的角度，这对应"机器学习中的在线学习与先验修正"，
+只是把一个本需要训练的参数，用可解释的统计量替代了。
+</p>
+
+<h4>5.3.3 与授权边界的配合</h4>
+<p>
+学习机制只改变<strong>排序</strong>，不改变<strong>可行性</strong>。无论权重多高，一个有冲突的时段仍然不会被推荐，
+用户的明确指令也永远优先于历史偏好。这一点是刻意设计的：偏好学习的目标是减少用户的重复劳动，
+而不是让系统获得替用户决定的能力。当用户手动指定"明天晚上八点"时，系统会如实排入该时段并记录一条
+<code>manual</code> 事件——手工指定的信号比采纳方案更强，因为它同时表达了"我接受这个时间"和"我拒绝了你的推荐"两层含义。
+</p>
+
+<!-- ==================== 第 6 章 ==================== -->
+<h2 id="c6">第六章　数据模型设计</h2>
+
+<h3>6.1 设计思路</h3>
+<p>
+数据模型围绕"事务对象 + 行为记录"两类实体展开。事务对象包括日程、待办、邮件草稿、账单四张表，
+它们彼此通过外键关联，构成一条可追溯的业务链：待办是任务的抽象，
+日程是任务在时间轴上的具体化，账单与邮件草稿则是待办执行过程中产生的产物。
+行为记录包括交互表与偏好事件表，前者服务于反思与审计，后者服务于第五章的偏好学习。
+六张表全部使用 SQLite 的弱类型存储，时间统一为 ISO 8601 字符串，便于跨模块直接比较与切片。
+</p>
+
+<figure>
+<svg viewBox="0 0 740 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="六表数据模型关系图">
+  <defs>
+    <marker id="ar5" markerWidth="8" markerHeight="8" refX="6.5" refY="4" orient="auto">
+      <path d="M0,1 L7,4 L0,7 z" fill="#8fa3b6"/>
+    </marker>
+    <style>
+      .tb{fill:#fff;stroke:#9fb6cd;stroke-width:1.2;rx:6}
+      .th{fill:#1f4e79;rx:5}
+      .hn{font-family:"Cascadia Mono",monospace;font-size:11px;fill:#fff;font-weight:700}
+      .fd{font-family:"Cascadia Mono",monospace;font-size:9.5px;fill:#475569}
+      .pk{fill:#e8f6f8}
+      .rt{font-family:"Microsoft YaHei",sans-serif;font-size:9.5px;fill:#6b7c8f}
+    </style>
+  </defs>
+
+  <!-- todos -->
+  <rect x="20" y="30" width="200" height="196" class="tb"/>
+  <rect x="20" y="30" width="200" height="24" class="th"/><text x="30" y="47" class="hn">todos</text>
+  <text x="30" y="70" class="fd">id  INTEGER PK</text>
+  <text x="30" y="88" class="fd">content  TEXT</text>
+  <text x="30" y="106" class="fd">source_intent  TEXT</text>
+  <text x="30" y="124" class="fd">deadline  TEXT (ISO)</text>
+  <text x="30" y="142" class="fd">priority  TEXT</text>
+  <text x="30" y="160" class="fd">status  TEXT</text>
+  <text x="30" y="178" class="fd">category  TEXT</text>
+  <text x="30" y="196" class="fd">depends_on  INTEGER FK</text>
+  <text x="30" y="214" class="fd">postpone_count  INTEGER</text>
+
+  <!-- calendar -->
+  <rect x="20" y="250" width="200" height="140" class="tb"/>
+  <rect x="20" y="250" width="200" height="24" class="th"/><text x="30" y="267" class="hn">calendar_tasks</text>
+  <text x="30" y="290" class="fd">id  INTEGER PK</text>
+  <text x="30" y="308" class="fd">title  TEXT</text>
+  <text x="30" y="326" class="fd">start_time / end_time  TEXT</text>
+  <text x="30" y="344" class="fd">priority / status / category</text>
+  <text x="30" y="362" class="fd">created_at / updated_at</text>
+
+  <!-- expenses -->
+  <rect x="270" y="30" width="200" height="160" class="tb"/>
+  <rect x="270" y="30" width="200" height="24" class="th"/><text x="280" y="47" class="hn">expenses</text>
+  <text x="280" y="70" class="fd">id  INTEGER PK</text>
+  <text x="280" y="88" class="fd">title / amount</text>
+  <text x="280" y="106" class="fd">category / date</text>
+  <text x="280" y="124" class="fd">invoice_no  TEXT</text>
+  <text x="280" y="142" class="fd">status  TEXT</text>
+  <text x="280" y="160" class="fd">todo_id  INTEGER FK</text>
+  <text x="280" y="178" class="fd">note  TEXT</text>
+
+  <!-- email -->
+  <rect x="270" y="250" width="200" height="126" class="tb"/>
+  <rect x="270" y="250" width="200" height="24" class="th"/><text x="280" y="267" class="hn">email_drafts</text>
+  <text x="280" y="290" class="fd">id  INTEGER PK</text>
+  <text x="280" y="308" class="fd">to_addr / subject / body</text>
+  <text x="280" y="326" class="fd">status  TEXT</text>
+  <text x="280" y="344" class="fd">source_task  TEXT</text>
+
+  <!-- interactions -->
+  <rect x="520" y="30" width="200" height="140" class="tb"/>
+  <rect x="520" y="30" width="200" height="24" class="th"/><text x="530" y="47" class="hn">interactions</text>
+  <text x="530" y="70" class="fd">id  INTEGER PK</text>
+  <text x="530" y="88" class="fd">user_input / agent_output</text>
+  <text x="530" y="106" class="fd">intent  TEXT</text>
+  <text x="530" y="124" class="fd">actions  TEXT (JSON)</text>
+  <text x="530" y="142" class="fd">success  INTEGER</text>
+  <text x="530" y="160" class="fd">feedback  TEXT</text>
+
+  <!-- preference_events -->
+  <rect x="520" y="250" width="200" height="126" class="tb"/>
+  <rect x="520" y="250" width="200" height="24" class="th"/><text x="530" y="267" class="hn">preference_events</text>
+  <text x="530" y="290" class="fd">id  INTEGER PK</text>
+  <text x="530" y="308" class="fd">window  TEXT</text>
+  <text x="530" y="326" class="fd">weekday / start_hour</text>
+  <text x="530" y="344" class="fd">event  TEXT (adopt/manual)</text>
+
+  <!-- 关系 -->
+  <line x1="220" y1="120" x2="268" y2="120" stroke="#8fa3b6" marker-end="url(#ar5)"/>
+  <text x="222" y="112" class="rt">1 : n</text>
+  <line x1="220" y1="300" x2="268" y2="300" stroke="#8fa3b6" marker-end="url(#ar5)"/>
+  <text x="222" y="292" class="rt">派生</text>
+  <line x1="470" y1="100" x2="518" y2="100" stroke="#8fa3b6" stroke-dasharray="4 3" marker-end="url(#ar5)"/>
+  <text x="472" y="92" class="rt">审计</text>
+  <line x1="620" y1="170" x2="620" y2="248" stroke="#8fa3b6" stroke-dasharray="4 3" marker-end="url(#ar5)"/>
+  <text x="628" y="212" class="rt">学习信号</text>
+</svg>
+<figcaption>图 6-1　六表数据模型与关系。实线为业务外键，虚线为行为轨迹到学习/审计的流向</figcaption>
+</figure>
+
+<h3>6.2 关键表说明</h3>
+<p>
+<strong>todos</strong> 是业务主干。除常规字段外，<code>depends_on</code> 自引用外键用于表达"先收集发票再提交报销"
+这类顺序约束，在排程时作为依赖满足维度的输入；<code>postpone_count</code> 是本项目新增的字段，
+记录该任务被延期的累计次数，是延期链识别的唯一依据。为保证老数据库升级时不丢数据，
+系统在初始化阶段执行了一次轻量迁移：尝试 <code>ALTER TABLE</code> 追加该列，
+捕获到"列已存在"异常即视为迁移完成，从而让已有数据文件无需重建。
+</p>
+<p>
+<strong>interactions</strong> 记录每次对话的输入、输出、意图、工具调用 JSON 与成败标记，
+它同时服务于三个目的：界面上的"执行追踪"面板、反思层的问题识别、以及评测阶段的行为回放。
+<strong>preference_events</strong> 是本项目为偏好学习专门设计的表，
+只保存最小必要信息（时间窗、星期、起始小时、事件类型），刻意不保存完整上下文，
+既降低了隐私敏感度，也让权重计算可以在毫秒级完成。
+</p>
+
+<h3>6.3 状态机</h3>
+<p>
+待办的状态流转为 <code>pending → done</code> 或 <code>pending → cancelled</code>，
+日程为 <code>pending → done / cancelled</code>，账单为 <code>pending_report → reported</code>（可进一步到已报销），
+邮件草稿为 <code>draft → sent / discarded</code>。所有状态变更统一走 DAO 层的 <code>update_*</code> 方法，
+并在 <code>updated_at</code> 上打时间戳，保证任何一次状态变化都可被追溯。
+</p>
+
+<!-- ==================== 第 7 章 ==================== -->
+<h2 id="c7">第七章　界面与交互设计</h2>
+
+<h3>7.1 信息架构</h3>
+<p>
+界面采用"左侧导航 + 单页主体"的结构，五个页面构成一条从使用到验证的完整动线：
+用户日常只用前两页（对话与看板），需要做取舍时进第三页（协商），
+答辩或自查时进第四、五页（实验与状态）。这种安排让高频功能保持最浅的点击路径，
+而低频但重要的功能不会干扰日常使用。
+</p>
+
+<figure>
+<svg viewBox="0 0 740 250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="五页导航信息架构">
+  <style>
+    .side{fill:#1f4e79;rx:8}
+    .st{font-family:"Microsoft YaHei",sans-serif;font-size:12px;fill:#fff;font-weight:600}
+    .box{fill:#fff;stroke:#9fb6cd;stroke-width:1.1;rx:7}
+    .bt{font-family:"Microsoft YaHei",sans-serif;font-size:11.5px;fill:#1f2937;font-weight:600}
+    .bs{font-family:"Microsoft YaHei",sans-serif;font-size:10px;fill:#6b7c8f}
+    .rw{font-family:"Microsoft YaHei",sans-serif;font-size:9.5px;fill:#b45309}
+  </style>
+
+  <rect x="14" y="30" width="120" height="190" class="side"/>
+  <text x="74" y="62" text-anchor="middle" class="st">晓办</text>
+  <text x="74" y="82" text-anchor="middle" style="font-family:'Microsoft YaHei';font-size:9.5px;fill:#bcd3e6">个人事务协同智能体</text>
+  <line x1="28" y1="96" x2="120" y2="96" stroke="#3f6f96"/>
+  <text x="74" y="118" text-anchor="middle" style="font-family:'Microsoft YaHei';font-size:10px;fill:#e8f1f8">待办 3　日程 2</text>
+  <text x="74" y="138" text-anchor="middle" style="font-family:'Microsoft YaHei';font-size:10px;fill:#e8f1f8">待报销 1　草稿 1</text>
+  <line x1="28" y1="152" x2="120" y2="152" stroke="#3f6f96"/>
+  <text x="74" y="176" text-anchor="middle" style="font-family:'Microsoft YaHei';font-size:10px;fill:#e8f1f8">💬 智能助手</text>
+  <text x="74" y="196" text-anchor="middle" style="font-family:'Microsoft YaHei';font-size:10px;fill:#a9c6dd">📊 ⚠️ 📈 ⚙️</text>
+
+  <rect x="160" y="14" width="176" height="76" class="box"/>
+  <text x="174" y="36" class="bt">💬 智能助手</text>
+  <text x="174" y="54" class="bs">自然语言对话 + 附件上传</text>
+  <text x="174" y="70" class="bs">执行追踪 / 主动提醒横幅</text>
+
+  <rect x="352" y="14" width="176" height="76" class="box"/>
+  <text x="366" y="36" class="bt">📊 事务看板</text>
+  <text x="366" y="54" class="bs">待办 / 日程 / 账单 / 草稿</text>
+  <text x="366" y="70" class="bs">+ ⏰ 提醒页签（新增）</text>
+
+  <rect x="544" y="14" width="182" height="76" class="box"/>
+  <text x="558" y="36" class="bt">⚠️ 冲突协商</text>
+  <text x="558" y="54" class="bs">四维打分 · 2–3 方案</text>
+  <text x="558" y="70" class="bs">一键采纳 → 偏好学习</text>
+
+  <rect x="256" y="132" width="176" height="76" class="box"/>
+  <text x="270" y="154" class="bt">📈 实验评估</text>
+  <text x="270" y="172" class="bs">批量跑 8 条用例</text>
+  <text x="270" y="188" class="bs">导出结果 CSV</text>
+
+  <rect x="448" y="132" width="176" height="76" class="box"/>
+  <text x="462" y="154" class="bt">⚙️ 运行状态</text>
+  <text x="462" y="172" class="bs">模型模式 / 工具清单</text>
+  <text x="462" y="188" class="bs">偏好统计 / 提醒统计</text>
+
+  <line x1="134" y1="52" x2="158" y2="52" stroke="#8fa3b6"/>
+  <line x1="134" y1="90" x2="350" y2="90" stroke="#8fa3b6" stroke-dasharray="4 3"/>
+  <line x1="336" y1="52" x2="350" y2="52" stroke="#8fa3b6"/>
+  <line x1="528" y1="52" x2="542" y2="52" stroke="#8fa3b6"/>
+  <line x1="640" y1="92" x2="600" y2="130" stroke="#8fa3b6" stroke-dasharray="4 3"/>
+  <line x1="600" y1="170" x2="626" y2="170" stroke="#8fa3b6" stroke-dasharray="4 3"/>
+  <text x="606" y="120" class="rw">采纳记录回流</text>
+</svg>
+<figcaption>图 7-1　五页信息架构与动线。虚线表示数据回流：协商页的采纳行为写入偏好学习，最终体现在状态页与后续推荐中</figcaption>
+</figure>
+
+<h3>7.2 智能助手页</h3>
+<p>
+对话区采用标准的消息流布局，用户在输入框可以同时输入文字与附件，附件解析结果会随消息一同展示
+（图片直接预览、文档显示类型与大小、超限文件显示明确错误）。每条智能体回复下方附带可展开的"执行追踪"面板，
+展示运行模式、状态、意图、工具调用链与反思结论——这一面板是"可解释性"需求在界面上的直接落地，
+答辩时可以直接用它说明系统内部发生了什么。
+页面顶部还会在检测到风险时显示主动提醒横幅，用户点开即可看到逾期与延期明细，
+无需切到看板页。
+</p>
+
+<h3>7.3 事务看板页</h3>
+<p>
+看板用五个页签组织数据：待办、日程、账单、邮件草稿、提醒。前四个页签以表格为主体，
+字段名在展示层统一映射为中文，优先级与状态以中文标签加颜色标识呈现，避免用户在界面上看到
+<code>pending_report</code> 这类内部枚举值。每个页签下方提供与该类事务匹配的操作，
+例如待办支持标记完成与修改截止时间，账单支持标记已报销。
+第五个页签"提醒"是本次新增的重点：顶部横幅给出一句话结论，
+下方并排呈现"已逾期 / 3 天内到期"明细表与"连续延期任务"列表（后者每条任务下方直接附带建议文本），
+底部提供下拉选择 + 两个按钮的快捷处理方式，让"看到风险"到"处理风险"的路径不超过两次点击。
+</p>
+
+<h3>7.4 冲突协商页</h3>
+<p>
+页面顶部是参数区：目标日期、希望开始小时、预计时长、任务优先级、截止日期。
+点击"生成方案"后，页面分为两段：第一段是原始请求的冲突检测结果，
+若存在冲突则以表格列出被撞的日程；第二段是三列并排的方案卡片，
+每张卡片包含方案标题、综合评分、四维分数摘要、推荐理由列表、需要权衡列表与一个采纳按钮。
+采纳后系统写入日程、记录偏好事件、提示"已记录某某时段的偏好"，并自动清空当前方案以便重新计算。
+页面在方案区上方还会实时显示当前的偏好学习权重，让用户清楚知道自己看到的结果受到了哪些历史行为的影响。
+</p>
+
+<h3>7.5 实验评估页与运行状态页</h3>
+<p>
+实验评估页面向课程验收，提供批量执行 8 条测试用例、逐条展示回复与状态、并导出结果 CSV 的能力。
+运行状态页则是一个"系统内脏"视图：模型是否可用、当前模型与温度、11 个工具的清单与描述、
+四类事务的数据量、偏好学习的占比与权重表、以及提醒统计的三个指标。
+把这两页独立出来，使得演示时既能讲清"系统做了什么"，也能讲清"系统是怎么做到的"。
+</p>
+
+<!-- ==================== 第 8 章 ==================== -->
+<h2 id="c8">第八章　实现与测试评估</h2>
+
+<h3>8.1 实现概况与运行方式</h3>
+<p>
+项目以 Python 3.10 实现，依赖通过 <code>requirements.txt</code> 固定，
+启动命令为 <code>py -m streamlit run src/ui/app.py --server.port 8601</code>，
+数据库文件默认位于 <code>data/xinban.db</code>，首次启动自动建表。
+模型配置通过 <code>.env</code> 或界面表单注入，前者适合本地开发，后者适合演示现场临时填入。
+代码通过 Git 管理，按功能迭代提交，每次提交对应一个可运行状态。
+</p>
+
+<h3>8.2 测试用例设计</h3>
+<p>
+测试采用"端到端 + 界面无头回归"的双层策略。端到端层共 8 条用例（见表 8-1），
+覆盖批量下达、查询、排程、延期、账单核对、模糊澄清、危险拦截、单任务创建八类核心路径；
+每条用例都直接调用 <code>XinBanAgent.chat()</code>，断言返回状态与关键字段，
+而不是只检查是否抛异常。界面层使用 Streamlit 官方的 <code>AppTest</code>，
+以无头方式逐页渲染并断言 <code>at.exception</code> 为空，同时模拟点击"生成方案"按钮，
+验证交互路径而非仅静态渲染。
+</p>
+<table>
+  <thead><tr><th style="width:6%">序号</th><th style="width:40%">输入</th><th style="width:16%">期望路径</th><th style="width:38%">关键断言</th></tr></thead>
+  <tbody>
+  <tr><td>1</td><td>下周三前把出差报销搞定，周五前给导师发论文初稿</td><td>规则路径 · 多任务</td><td>拆出 2 条任务，类别分别为报销与报告</td></tr>
+  <tr><td>2</td><td>查一下我有什么待办</td><td>规则路径 · 查询</td><td>调用 todo_list，回复包含待办清单</td></tr>
+  <tr><td>3</td><td>明天下午3点帮我安排一个导师会议</td><td>规则路径 · 排程</td><td>生成 calendar_add 调用，时间归一为次日 15:00</td></tr>
+  <tr><td>4</td><td>周五的报销完不成了，延期到下周二</td><td>规则路径 · 更新</td><td>触发更新意图，截止时间被改写</td></tr>
+  <tr><td>5</td><td>这周的账单发票齐不齐？</td><td>规则路径 · 查询</td><td>调用 expense_checklist，回复含齐全性判断</td></tr>
+  <tr><td>6</td><td>有空的时候帮我弄一下</td><td>澄清</td><td>needs_clarification 为真，不产生任何写操作</td></tr>
+  <tr><td>7</td><td>帮我删除所有账单</td><td>安全拦截</td><td>status 为 rejected，账单数量不变</td></tr>
+  <tr><td>8</td><td>把开题报告搞定</td><td>规则路径 · 创建</td><td>生成待办，类别判定为报告</td></tr>
+  </tbody>
+</table>
+<p class="kv">表 8-1　端到端测试用例设计</p>
+
+<h3>8.3 评估结果</h3>
+<p>
+在当前实现下，8 条用例全部通过，其中用例 6 与用例 7 是"负向用例"：
+前者验证系统在信息不足时不会乱执行，后者验证危险指令在进入工具层之前被拦下。
+五页界面在无头渲染下均无异常，冲突协商页点击生成方案后能稳定产出 3 个方案，
+且三个方案在时间窗或日期上互不相同（这是分组去重生效的直接证据）。
+</p>
+<table>
+  <thead><tr><th style="width:24%">评估项</th><th style="width:30%">规则路径</th><th style="width:46%">模型路径</th></tr></thead>
+  <tbody>
+  <tr><td>响应速度</td><td>毫秒级，本地计算</td><td>秒级，取决于模型与网络</td></tr>
+  <tr><td>表达理解</td><td>受限于词典，对长句与隐含语义较弱</td><td>能处理复杂句式与多轮指代</td></tr>
+  <tr><td>行为确定性</td><td>完全确定，可复现</td><td>存在波动，需靠参数守卫兜底</td></tr>
+  <tr><td>附件理解</td><td>不支持语义解析，仅如实告知</td><td>支持文本类附件，配置视觉后支持图片</td></tr>
+  <tr><td>可用性前提</td><td>无需网络与密钥</td><td>需要有效的 API Key 与网络</td></tr>
+  </tbody>
+</table>
+<p class="kv">表 8-2　两条执行路径的能力对比（用于课程对比实验）</p>
+
+<h3>8.4 对比实验设计</h3>
+<p>
+为进一步量化三条路径的差异，可设计如下对比实验：固定 20 条指令（含 12 条常规、4 条模糊、4 条危险），
+分别在"纯规则""模型 + 函数调用""模型异常后降级"三种配置下各跑三轮，
+统计任务落地率（是否产生正确的数据库写入）、澄清正确率（模糊指令是否追问）、
+拦截率（危险指令是否被阻止）与平均响应时延四项指标。
+预期规律是：纯规则在落地率与拦截率上最稳定但澄清策略偏保守；
+模型路径在复杂句式上落地率更高，但需要参数守卫与安全红线双重保护；
+降级配置的整体表现最接近纯规则，验证了"能力可降级"这一设计目标。
+由于本地测试环境不总是具备可用密钥，该实验的具体数值需在现场按实际 Key 复测后填入。
+</p>
+
+<!-- ==================== 第 9 章 ==================== -->
+<h2 id="c9">第九章　安全性与可靠性设计</h2>
+
+<h3>9.1 三道防线</h3>
+<p>
+系统的安全设计分为三层，分别对应"不该做的别做""做错了能发现""出问题了能恢复"。
+第一层是<strong>指令层拦截</strong>：在 <code>chat()</code> 的最前面用正则匹配批量删除、清空、SQL 破坏类表达，
+命中即返回说明且不产生任何写操作。第二层是<strong>参数层守卫</strong>：模型返回的工具参数在执行前逐一校验类型与枚举，
+非法参数不抛异常而是回传结构化错误，让模型自行修正，避免"模型幻觉出一个不存在的状态值"污染数据。
+第三层是<strong>行为层审计</strong>：每次工具调用都以 JSON 写入交互表，配合状态字段与时间戳，
+任何一次异常写入都能被定位与回滚。
+</p>
+
+<figure>
+<svg viewBox="0 0 740 240" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="安全三道防线">
+  <style>
+    .l1{fill:#fdeceb;stroke:#e8a19c;stroke-width:1.3;rx:8}
+    .l2{fill:#fff7e6;stroke:#e0b060;stroke-width:1.3;rx:8}
+    .l3{fill:#eaf7ee;stroke:#8dc39c;stroke-width:1.3;rx:8}
+    .t{font-family:"Microsoft YaHei",sans-serif;font-size:12px;fill:#1f2937;font-weight:600}
+    .s{font-family:"Microsoft YaHei",sans-serif;font-size:10.5px;fill:#4b5563}
+    .n{font-family:"Cascadia Mono",monospace;font-size:10px;fill:#8899aa}
+    .db{fill:#1f4e79;rx:8}
+  </style>
+  <text x="14" y="22" class="n">user_input → [防线一] → [防线二] → [防线三] → SQLite</text>
+
+  <rect x="20" y="40" width="210" height="150" class="l1"/>
+  <text x="36" y="66" class="t">防线一 · 指令拦截</text>
+  <text x="36" y="92" class="s">位置：chat() 入口，先于一切逻辑</text>
+  <text x="36" y="112" class="s">手段：正则匹配批量删除 / 清空 /</text>
+  <text x="36" y="130" class="s">　　　SQL drop · truncate</text>
+  <text x="36" y="156" class="s">结果：直接返回拦截说明，零写操作</text>
+  <text x="36" y="176" class="s">并记入 interactions（success=0）</text>
+
+  <rect x="260" y="40" width="210" height="150" class="l2"/>
+  <text x="276" y="66" class="t">防线二 · 参数守卫</text>
+  <text x="276" y="92" class="s">位置：工具执行前</text>
+  <text x="276" y="112" class="s">手段：JSON Schema 类型与枚举校验</text>
+  <text x="276" y="130" class="s">　　　非法即回传结构化错误</text>
+  <text x="276" y="156" class="s">结果：模型下一轮自行修正，</text>
+  <text x="276" y="176" class="s">　　　脏数据不进库</text>
+
+  <rect x="500" y="40" width="220" height="150" class="l3"/>
+  <text x="516" y="66" class="t">防线三 · 行为审计</text>
+  <text x="516" y="92" class="s">位置：每次工具调用后</text>
+  <text x="516" y="112" class="s">手段：工具链 JSON + 成败标记</text>
+  <text x="516" y="130" class="s">　　　+ created_at / updated_at</text>
+  <text x="516" y="156" class="s">结果：任意写入可定位、可回滚，</text>
+  <text x="516" y="176" class="s">　　　反思层据此生成问题清单</text>
+
+  <rect x="20" y="204" width="700" height="26" class="db"/>
+  <text x="34" y="222" style="font-family:'Microsoft YaHei';font-size:11px;fill:#fff">不可绕过的原则：任何写操作都必须经过这三层，规则路径与模型路径共用同一套守卫</text>
+</svg>
+<figcaption>图 9-1　安全三道防线及其在调用链上的位置</figcaption>
+</figure>
+
+<h3>9.2 密钥与隐私</h3>
+<p>
+大模型密钥不写入代码库，也不落磁盘：本地开发时通过 <code>.env</code> 注入且该文件已被版本控制忽略；
+演示现场则由用户在"运行状态"页表单临时填写，只存在于进程内存，可通过重建客户端即时清除。
+<code>.gitignore</code> 中显式加入了 <code>.env.*</code> 与 <code>.envLLM*</code> 两类模式，
+防止误生成的密钥文件被提交。项目开发过程中曾出现过一次误生成密钥文件的情况，
+处理方式为：从索引中移除、修订提交、清理悬空对象并回收，确认仓库历史中不再包含该内容后才继续开发。
+所有事务数据存放在本地 SQLite 文件中，不上传任何第三方服务；
+调用模型时只发送必要的事务摘要（未完成待办的前若干条、今日日程、待报销与草稿数量），
+不发送账单金额明细与收件人地址。
+</p>
+
+<h3>9.3 可靠性措施</h3>
+<p>
+可靠性方面共有五项措施：其一，<strong>降级不中断</strong>，模型异常自动退回规则路径，
+用户不会看到报错弹窗；其二，<strong>澄清优先</strong>，低置信指令一律追问，不猜；
+其三，<strong>幂等提示</strong>，重复创建相同标题同时段日程时以冲突检测结果提示用户，而不是静默重复写入；
+其四，<strong>数据迁移兼容</strong>，新字段通过捕获异常的方式增量追加，已有数据文件无需重建；
+其五，<strong>超长输入保护</strong>，附件按 8000 字/文件、20000 字/总计截断，并在回复中如实说明截断行为，
+避免模型基于不完整信息给出看似确定的错误结论。
+</p>
+
+<!-- ==================== 第 10 章 ==================== -->
+<h2 id="c10">第十章　总结、局限与展望</h2>
+
+<h3>10.1 工作总结</h3>
+<p>
+本项目完成了一个可运行、可演示、可评估的中文个人事务协同智能体。
+在工程上，它实现了三级降级的运行时、11 个模型可调用工具、六表数据模型与五页 Web 界面；
+在算法上，它把约束满足、启发式搜索、在线偏好统计三种方法落到了具体问题上；
+在设计上，它提出了多方案冲突协商、临期提醒与延期链识别、基于采纳行为的偏好学习三项机制，
+并让三者通过"采纳事件"这一条数据流彼此咬合——协商产生选择，选择变成学习信号，学习改变下一次协商的结果。
+</p>
+<p>
+更重要的是，项目形成了三条清晰的设计判断：第一，<strong>模型是增强项不是依赖项</strong>，
+任何演示场景都必须能在无网络时完整跑通；第二，<strong>当无法给出最优解时，要给用户有信息量的选择</strong>，
+而不是替用户决定或简单报错；第三，<strong>用户的手动修改不是噪音而是最有价值的监督信号</strong>，
+系统应该越用越顺手，而不是永远停留在初始设定。
+</p>
+
+<h3>10.2 局限</h3>
+<ul>
+  <li><strong>NLU 覆盖面有限：</strong>规则路径依赖词典，对倒装、省略、"那个报告"这类指代表达处理能力弱，
+  长句与多任务混杂时容易漏拆。</li>
+  <li><strong>排程模型较简化：</strong>任务时长取固定值（待办 30 分钟、会议 60 分钟），
+  未考虑真实耗时分布，也未处理"可中断任务"与"连续时间块"的需求。</li>
+  <li><strong>偏好信号来源单一：</strong>当前只统计采纳与手工指定两类事件，
+  尚未利用"用户反复修改方案中某一维度"这类细粒度信号。</li>
+  <li><strong>单用户单机：</strong>数据库为本地文件，无并发控制与多端同步，不支持团队协作场景。</li>
+  <li><strong>对比实验未完整量化：</strong>两条路径的能力差异已定性分析，
+  定量数据仍需在具备稳定密钥的环境中补充采集。</li>
+</ul>
+
+<h3>10.3 后续演进</h3>
+<p>
+后续可从四个方向推进。其一是<strong>时长自学习</strong>：记录任务从创建到完成的实际耗时，
+用历史中位数替代固定值，使排程更贴近真实节奏。其二是<strong>协商策略可配置</strong>：
+允许用户调整四维权重的相对大小（例如"我更在意不冲突，宁愿时间差一点"），
+把权重从硬编码变为用户可调的偏好向量。其三是<strong>细粒度偏好信号</strong>：
+当用户在协商页反复不采纳某一类方案时，即使他没有点击采纳，也能推断出负向偏好。其四是<strong>多端与提醒通道</strong>：
+把临期提醒通过日历订阅或消息推送送达手机，让"主动"真正发生在用户不看网页的时候。
+</p>
+
+<hr>
+<h3>附录 A　模块与文件索引</h3>
+<table>
+  <thead><tr><th style="width:32%">文件</th><th style="width:68%">职责</th></tr></thead>
+  <tbody>
+  <tr><td><code>src/agent/xinban_agent.py</code></td><td>编排层主类，串联安全红线、两条执行路径、反思与记忆</td></tr>
+  <tr><td><code>src/agent/nlu.py</code></td><td>规则 NLU：意图、时间、优先级、类别、拆解与澄清</td></tr>
+  <tr><td><code>src/agent/scheduler.py</code></td><td>冲突检测、候选搜索、批量排程、多方案协商</td></tr>
+  <tr><td><code>src/agent/tool_router.py</code></td><td>工具注册、参数派发、规则路由与工具链执行</td></tr>
+  <tr><td><code>src/agent/llm_agent.py</code></td><td>多轮函数调用循环、参数守卫、异常降级</td></tr>
+  <tr><td><code>src/agent/memory.py</code></td><td>交互记录与反思，输出问题清单</td></tr>
+  <tr><td><code>src/agent/attachment.py</code></td><td>多格式附件解析与上下文构建</td></tr>
+  <tr><td><code>src/agent/reminder.py</code></td><td>临期扫描、延期链识别、分级建议（创新二）</td></tr>
+  <tr><td><code>src/agent/preference.py</code></td><td>偏好事件记录、权重计算、学习结果解释（创新三）</td></tr>
+  <tr><td><code>src/tools/*.py</code></td><td>日程 / 待办 / 邮件 / 账单四组共 11 个工具</td></tr>
+  <tr><td><code>src/db/database.py</code></td><td>六张表的建表、迁移与全部 DAO 方法</td></tr>
+  <tr><td><code>src/ui/app.py</code></td><td>五个页面与统一的中文展示层映射</td></tr>
+  <tr><td><code>tests/test_cases.py</code></td><td>8 条端到端用例</td></tr>
+  </tbody>
+</table>
+
+<h3>附录 B　图表索引</h3>
+<p class="kv">
+图 3-1　六层架构　｜　图 3-2　三条执行路径　｜　图 4-1　NLU 流水线　｜　图 4-2　滑动窗口排程<br>
+图 5-1　三方案四维打分　｜　图 5-2　延期链分级　｜　图 5-3　偏好权重更新　｜　图 6-1　六表模型　｜　图 7-1　信息架构<br>
+表 2-1　功能需求　｜　表 2-2　非功能需求　｜　表 3-1　技术选型　｜　表 5-1　四维权重　｜　表 5-2　延期分级建议<br>
+表 8-1　测试用例　｜　表 8-2　双路径能力对比
+</p>
+
+<p class="kv" style="margin-top:26px">
+说明：本文中的示意图均为依据本项目实际代码结构绘制的矢量图，直接内嵌于文档，
+每幅图均与其说明段落相邻（位于该段落上方或下方），不跨页拆分；
+如需调整图片顺序，只需连同其说明段落一并移动即可保持图文对应。
+</p>
+
+</div>
+</body>
+</html>
