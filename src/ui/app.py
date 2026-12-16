@@ -25,7 +25,10 @@ import streamlit as st
 
 from src.agent.attachment import SUPPORTED_EXTS, parse_attachment
 from src.agent.xinban_agent import XinBanAgent
-from src.config import APP_NAME, APP_VERSION, has_saved_llm_key, saved_llm_summary
+from src.config import (
+    APP_NAME, APP_VERSION, LLM_CONFIG, MODEL_PROFILES,
+    has_saved_llm_key, save_llm_state, saved_llm_summary,
+)
 from src.db.database import init_db
 
 # ==================== 中文映射（仅展示层）====================
@@ -203,6 +206,41 @@ def _render_ping_result() -> None:
         st.error(f"❌ 自检失败：{_short_reason(ping.get('reason', ''))}")
 
 
+def _multi_profile_editor():
+    """三档模型档案编辑：快速 / 复杂 / 看图 分别配置"""
+    order = [("fast", "快速档"), ("strong", "复杂档"), ("vision", "看图档")]
+    tabs = st.tabs([label for _, label in order])
+    for tab, (name, label) in zip(tabs, order):
+        profile = MODEL_PROFILES[name]
+        with tab:
+            enabled = st.checkbox("启用该档", value=bool(profile.get("enabled")),
+                                  key=f"p_en_{name}")
+            st.caption(f"当前 Key：{_mask_key(profile.get('api_key'))}")
+            key = st.text_input(
+                "API Key（掩码输入）", type="password", placeholder="留空则沿用已保存的 Key",
+                key=f"p_key_{name}",
+            )
+            base_url = st.text_input("Base URL", value=profile.get("base_url", ""),
+                                     key=f"p_base_{name}")
+            model = st.text_input("模型名", value=profile.get("model", ""),
+                                  key=f"p_model_{name}")
+            if name == "vision":
+                st.caption("需使用支持看图的模型：glm-4v-flash / qwen-vl-plus / gpt-4o-mini")
+
+            if st.button("保存该档", key=f"p_save_{name}", width="stretch"):
+                profile["enabled"] = enabled
+                profile["base_url"] = base_url.strip()
+                profile["model"] = model.strip()
+                if key.strip():
+                    profile["api_key"] = key.strip()
+                if name == "vision":
+                    profile["vision"] = True
+                agent.refresh_llm()
+                save_llm_state(**{k: LLM_CONFIG[k] for k in LLM_CONFIG})
+                st.session_state["mode_tip"] = ("ok", f"{label}已保存")
+                st.rerun()
+
+
 def render_mode_console():
     """侧边栏最上方的模式控制台：规则模式 ⇄ 大模型模式"""
     llm_on = agent.mode == "llm"
@@ -252,9 +290,11 @@ def render_mode_console():
 
     # ---------- 大模型模式 ----------
     if llm_on:
-        conf = agent.llm_client.config
-        st.caption(f"模型 `{conf.get('model')}` · 温度 `{conf.get('temperature')}`")
-        st.caption(f"Key `{_mask_key(conf.get('api_key'))}` · 已保存，下次启动自动加载")
+        names = agent.model_router.available_profiles()
+        st.caption("已启用档位：" + "、".join(
+            f"{MODEL_PROFILES[n]['label']}（{MODEL_PROFILES[n]['model']}）" for n in names
+        ))
+        st.caption("路由：带图片→看图档 ｜ 长指令/文档→复杂档 ｜ 其余→快速档")
 
         c1, c2 = st.columns(2)
         if c1.button("🔌 自检", width="stretch"):
@@ -270,8 +310,10 @@ def render_mode_console():
 
         _render_ping_result()
 
-        with st.expander("调整模型参数"):
+        with st.expander("快速档配置"):
             _llm_connect_form()
+        with st.expander("三档模型配置（快速 / 复杂 / 看图）"):
+            _multi_profile_editor()
         return
 
     st.caption("填入一次即可：Key 会保存在本机，下次启动自动加载。")
@@ -426,10 +468,16 @@ def _send(text: str, files=None):
 def _render_trace(raw: dict):
     """把智能体的内部执行过程展开给用户看"""
     with st.expander("🔍 执行追踪（意图 / 工具 / 反思）"):
-        cols = st.columns(3)
+        cols = st.columns(4)
         cols[0].metric("运行模式", raw.get("mode", "-"))
         cols[1].metric("状态", raw.get("status", "-"))
         cols[2].metric("工具调用数", len(raw.get("actions") or []))
+        cols[3].metric("响应模型", raw.get("model") or "规则引擎")
+
+        if raw.get("route_reason"):
+            st.caption(f"选路依据：{raw['route_reason']}")
+        if raw.get("tried") and len(raw.get("tried") or []) > 1:
+            st.caption(f"降级链：{' → '.join(raw['tried'])}")
 
         if raw.get("intent"):
             st.markdown("**意图解析**")

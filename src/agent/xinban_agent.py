@@ -13,10 +13,11 @@ from src.agent.scheduler import ConstraintScheduler
 from src.agent.tool_router import ToolRouter
 from src.agent.memory import MemoryLayer
 from src.agent.llm_agent import LLMAgent
+from src.agent.model_router import ModelRouter
 from src.agent.attachment import build_context, to_data_url
 from src.agent.preference import PreferenceLearner
 from src.agent.reminder import ReminderEngine
-from src.config import LLM_CONFIG, save_llm_state
+from src.config import LLM_CONFIG, MODEL_PROFILES, save_llm_state
 from src.llm.client import LLMClient
 
 
@@ -32,61 +33,63 @@ class XinBanAgent:
         self.preference = PreferenceLearner(db=self.db)
         self.reminder = ReminderEngine(db=self.db)
 
-        # LLM 路径（未配置 Key 时自动降级为规则模式）
-        self.llm_client = LLMClient()
-        self.llm_agent = (
-            LLMAgent(self.router, self.llm_client, safety_check=self._safety_check)
-            if self.llm_client.available
-            else None
-        )
+        # LLM 路径：多模型自动路由（无可用 Key 时整体降级为规则模式）
+        self.model_router = ModelRouter(self.router, safety_check=self._safety_check)
+        self.llm_client = self._primary_client()
+        self.llm_agent = None
         self.history: List[Dict[str, str]] = []
         self.last_llm_error: Optional[str] = None
 
     # ==================== 运行模式 ====================
     @property
     def mode(self) -> str:
-        return "llm" if self.llm_agent is not None else "rule"
+        return "llm" if self.model_router.available else "rule"
+
+    def _primary_client(self) -> LLMClient:
+        """界面展示用的主客户端：优先 fast 档，否则取第一个可用档"""
+        names = self.model_router.available_profiles()
+        name = "fast" if "fast" in names else (names[0] if names else "fast")
+        return self.model_router.build_client(name)
+
+    def refresh_llm(self) -> bool:
+        """配置变更后重建客户端与路由状态"""
+        self.llm_client = self._primary_client()
+        self.last_llm_error = None
+        if not self.model_router.available:
+            self.history = []
+        return self.model_router.available
 
     def reconfigure_llm(self, api_key: Optional[str] = None,
                         base_url: Optional[str] = None,
                         model: Optional[str] = None,
                         vision: Optional[bool] = None,
-                        temperature: Optional[float] = None) -> bool:
-        """运行时切换大模型配置（供前端临时填 Key 使用，不写磁盘）"""
-        config = dict(LLM_CONFIG)
+                        temperature: Optional[float] = None,
+                        persist: bool = True) -> bool:
+        """配置 fast 档（保持旧接口兼容），可顺便调整温度"""
+        profile = MODEL_PROFILES["fast"]
         if api_key:
-            config["api_key"] = api_key.strip()
+            profile["api_key"] = api_key.strip()
         if base_url:
-            config["base_url"] = base_url.strip()
+            profile["base_url"] = base_url.strip()
         if model:
-            config["model"] = model.strip()
+            profile["model"] = model.strip()
         if vision is not None:
-            config["vision"] = vision
+            profile["vision"] = vision
+        profile["enabled"] = True
         if temperature is not None:
-            config["temperature"] = float(temperature)
-        config["enabled"] = True
+            LLM_CONFIG["temperature"] = float(temperature)
 
-        self.llm_client = LLMClient(config)
-        self.llm_agent = (
-            LLMAgent(self.router, self.llm_client, safety_check=self._safety_check)
-            if self.llm_client.available
-            else None
-        )
-        self.last_llm_error = None
-        if self.llm_agent is None:
-            self.history = []
-        # 记住本次配置，下次启动自动加载，不用重复填写
-        if self.llm_client.available:
-            save_llm_state(**config)
-        return self.llm_client.available
+        ok = self.refresh_llm()
+        if ok and persist:
+            save_llm_state(**{k: LLM_CONFIG[k] for k in LLM_CONFIG})
+        return ok
 
     def disable_llm(self) -> None:
-        """主动切回规则模式：丢弃内存中的 Key 并清除本地保存的配置"""
-        config = dict(LLM_CONFIG)
-        config["api_key"] = ""
-        config["enabled"] = False
-        self.llm_client = LLMClient(config)
-        self.llm_agent = None
+        """主动切回规则模式：清空所有档位的 Key 并写入本地配置"""
+        for profile in MODEL_PROFILES.values():
+            profile["enabled"] = False
+            profile["api_key"] = ""
+        self.refresh_llm()
         self.history = []
         self.last_llm_error = None
         save_llm_state(api_key="", enabled=False)
@@ -135,10 +138,10 @@ class XinBanAgent:
             return {"reply": reply, "status": "rejected",
                     "actions": [], "reflection": None, "mode": self.mode}
 
-        # Step 2: 优先走 LLM 路径；失败则自动降级到规则路径
-        if self.llm_agent is not None:
+        # Step 2: 优先走 LLM 路径（多模型自动路由）；全档失败则降级到规则路径
+        if self.model_router.available:
             try:
-                llm_result = self.llm_agent.run(
+                llm_result = self.model_router.run(
                     user_input,
                     history=self.history,
                     context=self._context_snapshot(),
@@ -158,6 +161,10 @@ class XinBanAgent:
                     "reply": reply,
                     "status": "ok",
                     "mode": "llm",
+                    "model": llm_result.get("model"),
+                    "profile": llm_result.get("profile"),
+                    "route_reason": llm_result.get("route_reason"),
+                    "tried": llm_result.get("tried"),
                     "actions": llm_result["tool_calls"],
                     "steps": llm_result["steps"],
                 }
