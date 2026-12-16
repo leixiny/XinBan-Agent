@@ -17,6 +17,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+import time
 from datetime import datetime, timedelta
 
 import pandas as pd
@@ -24,7 +25,7 @@ import streamlit as st
 
 from src.agent.attachment import SUPPORTED_EXTS, parse_attachment
 from src.agent.xinban_agent import XinBanAgent
-from src.config import APP_NAME, APP_VERSION
+from src.config import APP_NAME, APP_VERSION, has_saved_llm_key, saved_llm_summary
 from src.db.database import init_db
 
 # ==================== 中文映射（仅展示层）====================
@@ -133,12 +134,201 @@ agent: XinBanAgent = st.session_state.agent
 
 
 # ==================== 侧边栏 ====================
+# 大模型服务预设：Base URL 与默认模型名
+LLM_PRESETS = {
+    "DeepSeek（推荐）": ("https://api.deepseek.com/v1", "deepseek-chat"),
+    "OpenAI": ("https://api.openai.com/v1", "gpt-4o-mini"),
+    "通义千问": ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
+    "智谱 GLM": ("https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"),
+    "本地 vLLM / Ollama": ("http://localhost:11434/v1", "qwen2.5:7b"),
+}
+
+
+def _mask_key(key: str) -> str:
+    """把 Key 处理成不可还原的掩码形式，用于展示"""
+    key = (key or "").strip()
+    if not key:
+        return "（未填写）"
+    if len(key) <= 8:
+        return "•" * len(key)
+    return f"{key[:3]}{'•' * 8}{key[-4:]}"
+
+
+def _run_ping() -> None:
+    """执行连通性自检，并把完整检查数据存入会话（不保存明文 Key）"""
+    t0 = time.perf_counter()
+    ping = agent.llm_client.ping()
+    ms = int((time.perf_counter() - t0) * 1000)
+    conf = agent.llm_client.config
+    st.session_state["llm_ping"] = {
+        "ok": bool(ping.get("ok")),
+        "reply": ping.get("reply", ""),
+        "reason": ping.get("reason", ""),
+        "latency_ms": ms,
+        "model": conf.get("model"),
+        "base_url": conf.get("base_url"),
+        "temperature": conf.get("temperature"),
+        "vision": bool(conf.get("vision")),
+        "key_masked": _mask_key(conf.get("api_key")),
+        "checked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def _short_reason(reason: str) -> str:
+    """把冗长的底层报错压缩成一句人话，界面上不出现原始堆栈"""
+    text = (reason or "").lower()
+    if "401" in text or "authentication" in text or "invalid api key" in text:
+        return "Key 无效或已过期"
+    if "404" in text or "model_not_found" in text:
+        return "模型名或地址不正确"
+    if "429" in text or "rate limit" in text:
+        return "请求过于频繁，请稍后再试"
+    if "timeout" in text or "timed out" in text:
+        return "请求超时，网络不通"
+    if "connect" in text or "connection" in text or "network" in text:
+        return "无法连接服务商"
+    if "402" in text or "insufficient" in text or "balance" in text:
+        return "账户余额不足"
+    return "调用失败"
+
+
+def _render_ping_result() -> None:
+    """只展示自检结论：一行搞定，不铺开任何明细"""
+    ping = st.session_state.get("llm_ping")
+    if not ping:
+        return
+    if ping["ok"]:
+        st.success(f"✅ 自检通过 · {ping['latency_ms']} ms")
+    else:
+        st.error(f"❌ 自检失败：{_short_reason(ping.get('reason', ''))}")
+
+
+def render_mode_console():
+    """侧边栏最上方的模式控制台：规则模式 ⇄ 大模型模式"""
+    llm_on = agent.mode == "llm"
+
+    if llm_on:
+        st.success(f"🤖 大模型模式 · {agent.llm_client.model}")
+    else:
+        st.warning("⚙️ 规则模式 · 离线可用")
+
+    pick = st.radio(
+        "运行模式",
+        ["🤖 大模型模式", "⚙️ 规则模式"],
+        index=0 if llm_on else 1,
+        horizontal=True,
+        label_visibility="collapsed",
+    )
+
+    tip = st.session_state.pop("mode_tip", None)
+    if tip:
+        st.success(tip[1]) if tip[0] == "ok" else st.error(tip[1])
+
+    # ---------- 规则模式 ----------
+    if pick == "⚙️ 规则模式":
+        if llm_on:
+            st.caption("切回后会清除本机保存的 Key 与对话上下文。")
+            if st.button("确认切回规则模式", width="stretch"):
+                agent.disable_llm()
+                st.session_state.chat_history = []
+                st.session_state.pop("llm_ping", None)
+                st.session_state["mode_tip"] = ("ok", "已切回规则模式")
+                st.rerun()
+        else:
+            st.caption("本地规则解析：毫秒级响应、无需网络，支持排程/冲突检测/协商/提醒。")
+            if has_saved_llm_key():
+                st.caption(f"本机已保存 Key：`{saved_llm_summary()}`")
+                if st.button("🔑 用已保存的 Key 连接", width="stretch"):
+                    ok = agent.reconfigure_llm()
+                    if ok:
+                        with st.spinner("正在自检……"):
+                            _run_ping()
+                        st.session_state["mode_tip"] = ("ok", "已用本机保存的 Key 连接")
+                    else:
+                        st.session_state["mode_tip"] = (
+                            "error", f"连接失败：{agent.llm_client.unavailable_reason}")
+                    st.rerun()
+        return
+
+    # ---------- 大模型模式 ----------
+    if llm_on:
+        conf = agent.llm_client.config
+        st.caption(f"模型 `{conf.get('model')}` · 温度 `{conf.get('temperature')}`")
+        st.caption(f"Key `{_mask_key(conf.get('api_key'))}` · 已保存，下次启动自动加载")
+
+        c1, c2 = st.columns(2)
+        if c1.button("🔌 自检", width="stretch"):
+            with st.spinner("请求中……"):
+                _run_ping()
+            st.rerun()
+        if c2.button("⏏️ 断开", width="stretch"):
+            agent.disable_llm()
+            st.session_state.chat_history = []
+            st.session_state.pop("llm_ping", None)
+            st.session_state["mode_tip"] = ("ok", "已断开模型连接，回到规则模式")
+            st.rerun()
+
+        _render_ping_result()
+
+        with st.expander("调整模型参数"):
+            _llm_connect_form()
+        return
+
+    st.caption("填入一次即可：Key 会保存在本机，下次启动自动加载。")
+    _llm_connect_form()
+    _render_ping_result()
+
+
+def _llm_connect_form():
+    """模型连接表单：预设 → Key（掩码）→ 高级参数 → 应用并自检"""
+    # 上一轮连接成功后清空输入框，避免 Key 残留在界面上
+    if st.session_state.pop("clear_key_input", False):
+        st.session_state.pop("llm_key_input", None)
+
+    preset = st.selectbox("服务商预设", list(LLM_PRESETS.keys()), key="llm_preset")
+    default_base, default_model = LLM_PRESETS[preset]
+
+    api_key = st.text_input(
+        "API Key（掩码输入）", type="password", placeholder="••••••••••••",
+        key="llm_key_input",
+        help="输入时以圆点显示；填入一次后自动保存在本机，下次启动无需重填",
+    )
+    if api_key:
+        st.caption(f"已填入 {len(api_key)} 位 · 掩码预览 `{_mask_key(api_key)}`")
+
+    with st.expander("高级参数", expanded=False):
+        base_url = st.text_input("Base URL", value=default_base, key=f"base_{preset}")
+        model = st.text_input("模型名", value=default_model, key=f"model_{preset}")
+        temperature = st.slider("温度（越低越稳定）", 0.0, 1.5, 0.3, 0.1, key="llm_temp")
+        vision = st.checkbox("启用多模态（模型支持看图时勾选）", value=False, key="llm_vision")
+
+    if st.button("🚀 应用并自检", type="primary", width="stretch"):
+        if not api_key.strip():
+            st.session_state["mode_tip"] = ("error", "请先填入 API Key")
+            st.rerun()
+        ok = agent.reconfigure_llm(api_key, base_url, model, vision, temperature)
+        if not ok:
+            st.session_state["mode_tip"] = ("error", f"应用失败：{agent.llm_client.unavailable_reason}")
+            st.rerun()
+        with st.spinner("正在自检……"):
+            _run_ping()
+        ping = st.session_state["llm_ping"]
+        st.session_state["clear_key_input"] = True
+        if ping["ok"]:
+            st.session_state["mode_tip"] = ("ok", "Key 已保存，下次启动无需重填")
+        st.rerun()
+
+
 with st.sidebar:
     st.title("🧠 晓办")
     st.caption(f"个人事务协同智能体 v{APP_VERSION}")
 
-    mode_label = "🤖 大模型模式" if agent.mode == "llm" else "⚙️ 规则模式"
-    st.success(f"当前：{mode_label}") if agent.mode == "llm" else st.warning(f"当前：{mode_label}")
+    # ---- 模式控制台（置于最上方）----
+    with st.container(border=True):
+        st.markdown("**🎛️ 运行模式**")
+        render_mode_console()
+
+    st.divider()
 
     overview = agent.get_overview()
     c1, c2 = st.columns(2)
@@ -548,15 +738,18 @@ def render_status():
     col3.metric("模型", agent.llm_client.model or "未配置")
 
     st.subheader("大模型连接")
-    with st.expander("🔑 临时填入 API Key（仅当前会话生效，不写入磁盘）",
+    with st.expander("🔑 填入 API Key（掩码输入，保存到本机后下次自动加载）",
                      expanded=not agent.llm_client.available):
         with st.form("llm_key_form"):
-            key = st.text_input("API Key", type="password", placeholder="sk-...")
+            key = st.text_input("API Key（掩码输入）", type="password", placeholder="••••••••••••")
             c1, c2 = st.columns(2)
             base_url = c1.text_input("Base URL", value="https://api.deepseek.com/v1")
             model = c2.text_input("模型名", value="deepseek-chat")
             vision = st.checkbox("启用多模态（所用模型支持看图时才勾选）", value=False)
             submitted = st.form_submit_button("应用并自检", type="primary")
+
+        if key:
+            st.caption(f"已填入 {len(key)} 位 · 掩码预览 `{_mask_key(key)}`")
 
         if submitted:
             if not key.strip():
@@ -564,21 +757,25 @@ def render_status():
             else:
                 ok = agent.reconfigure_llm(key, base_url, model, vision)
                 if ok:
-                    ping = agent.llm_client.ping()
-                    if ping.get("ok"):
-                        st.session_state["llm_tip"] = ("ok", f"已切换到大模型模式，自检通过：{ping.get('reply', '')}")
-                    else:
-                        st.session_state["llm_tip"] = ("error", f"Key 已应用但自检失败：{ping.get('reason')}")
+                    with st.spinner("正在自检……"):
+                        _run_ping()
+                    ping = st.session_state["llm_ping"]
+                    if ping["ok"]:
+                        st.session_state["llm_tip"] = ("ok", "Key 已保存，下次启动无需重填")
                 else:
                     st.session_state["llm_tip"] = ("error", f"应用失败：{agent.llm_client.unavailable_reason}")
                 st.rerun()
 
     if agent.llm_client.available:
-        st.success("已配置 API Key，当前走 Function Calling 路径")
+        st.success(
+            f"已配置 API Key（{_mask_key(agent.llm_client.config.get('api_key'))}），"
+            "当前走 Function Calling 路径"
+        )
         if st.button("🔌 连通性自检"):
             with st.spinner("正在请求模型……"):
-                ping = agent.llm_client.ping()
-            st.json(ping)
+                _run_ping()
+            st.rerun()
+        _render_ping_result()
     else:
         st.warning(f"未启用大模型：{agent.llm_client.unavailable_reason}")
         st.code(

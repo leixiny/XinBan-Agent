@@ -16,7 +16,7 @@ from src.agent.llm_agent import LLMAgent
 from src.agent.attachment import build_context, to_data_url
 from src.agent.preference import PreferenceLearner
 from src.agent.reminder import ReminderEngine
-from src.config import LLM_CONFIG
+from src.config import LLM_CONFIG, save_llm_state
 from src.llm.client import LLMClient
 
 
@@ -50,7 +50,8 @@ class XinBanAgent:
     def reconfigure_llm(self, api_key: Optional[str] = None,
                         base_url: Optional[str] = None,
                         model: Optional[str] = None,
-                        vision: Optional[bool] = None) -> bool:
+                        vision: Optional[bool] = None,
+                        temperature: Optional[float] = None) -> bool:
         """运行时切换大模型配置（供前端临时填 Key 使用，不写磁盘）"""
         config = dict(LLM_CONFIG)
         if api_key:
@@ -61,6 +62,9 @@ class XinBanAgent:
             config["model"] = model.strip()
         if vision is not None:
             config["vision"] = vision
+        if temperature is not None:
+            config["temperature"] = float(temperature)
+        config["enabled"] = True
 
         self.llm_client = LLMClient(config)
         self.llm_agent = (
@@ -71,7 +75,21 @@ class XinBanAgent:
         self.last_llm_error = None
         if self.llm_agent is None:
             self.history = []
+        # 记住本次配置，下次启动自动加载，不用重复填写
+        if self.llm_client.available:
+            save_llm_state(**config)
         return self.llm_client.available
+
+    def disable_llm(self) -> None:
+        """主动切回规则模式：丢弃内存中的 Key 并清除本地保存的配置"""
+        config = dict(LLM_CONFIG)
+        config["api_key"] = ""
+        config["enabled"] = False
+        self.llm_client = LLMClient(config)
+        self.llm_agent = None
+        self.history = []
+        self.last_llm_error = None
+        save_llm_state(api_key="", enabled=False)
 
     # ==================== 主入口 ====================
     def chat(self, user_input: str,

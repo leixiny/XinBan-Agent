@@ -4,6 +4,7 @@ XinBan-Agent 全局配置管理
 """
 
 import os
+import json
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -31,6 +32,53 @@ DB_PATH = Path(_DB_PATH_ENV) if Path(_DB_PATH_ENV).is_absolute() else PROJECT_RO
 # ===== 应用信息 =====
 APP_NAME = os.getenv("APP_NAME", "晓办 XinBan-Agent")
 APP_VERSION = os.getenv("APP_VERSION", "0.1.0")
+
+# ===== 大模型配置本地持久化 =====
+# 用户在界面上填入的 Key 会保存到该文件，下次启动自动加载，无需重复填写
+LLM_STATE_PATH = PROJECT_ROOT / "data" / "llm_state.json"
+
+
+def load_llm_state() -> dict:
+    """读取本地保存的模型配置，存在则覆盖环境变量中的默认值"""
+    if not LLM_STATE_PATH.exists():
+        return LLM_CONFIG
+    try:
+        saved = json.loads(LLM_STATE_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return LLM_CONFIG
+    if isinstance(saved, dict):
+        for key in LLM_CONFIG:
+            if saved.get(key) not in (None, ""):
+                LLM_CONFIG[key] = saved[key]
+    return LLM_CONFIG
+
+
+def save_llm_state(**overrides) -> None:
+    """把当前模型配置写入本地文件（含 Key），供下次启动自动加载"""
+    state = dict(LLM_CONFIG)
+    state.update({k: v for k, v in overrides.items() if k in LLM_CONFIG})
+    LLM_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    LLM_STATE_PATH.write_text(
+        json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    LLM_CONFIG.update({k: state[k] for k in LLM_CONFIG if k in state})
+
+
+# 导入时即加载本地保存的配置
+load_llm_state()
+
+
+def has_saved_llm_key() -> bool:
+    """本机是否已保存可用的 Key（用于界面提示与一键连接）"""
+    key = (LLM_CONFIG.get("api_key") or "").strip()
+    return bool(key) and key != "placeholder-key" and bool(LLM_CONFIG.get("enabled"))
+
+
+def saved_llm_summary() -> str:
+    """返回保存配置的掩码摘要，不暴露明文 Key"""
+    key = (LLM_CONFIG.get("api_key") or "").strip()
+    masked = f"{key[:3]}••••{key[-4:]}" if len(key) > 8 else "••••"
+    return f"{masked} · {LLM_CONFIG.get('model')}"
 
 # ===== 系统提示词 =====
 SYSTEM_PROMPT = """你是"晓办"，一个专业的个人事务协同智能体。
