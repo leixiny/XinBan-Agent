@@ -1,27 +1,15 @@
-# ===== 核心框架 =====
-langchain>=0.2.0
-langchain-core>=0.2.0
-langchain-community>=0.2.0
-langchain-text-splitters>=0.2.0
+# ===== 大模型（OpenAI 兼容协议，DeepSeek/通义/智谱/OpenAI/Ollama 通用）=====
+openai>=1.30.0
 
-# ===== 大模型（任选其一或多装） =====
-# OpenAI 兼容格式（DeepSeek / 通义千问 / 智谱GLM 等都支持）
-langchain-openai>=0.1.0
-# 智谱官方 SDK（可选）
-# zhipuai>=2.0.0
-# 通义官方 SDK（可选）
-# dashscope>=1.20.0
-
-# ===== 前端 =====
+# ===== Web 界面 =====
 streamlit>=1.32.0
 
 # ===== 数据处理 =====
 pandas>=2.0.0
 python-dotenv>=1.0.0
 
-# ===== 向量存储（RAG） =====
-chromadb>=0.5.0
-
-# ===== 工具 =====
-rich>=13.0.0
-pydantic>=2.0.0
+# ===== 附件解析 =====
+pypdf>=4.0.0
+python-docx>=1.1.0
+openpyxl>=3.1.0
+pillow>=10.0.0
