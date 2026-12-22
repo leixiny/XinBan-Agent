@@ -468,16 +468,16 @@ def _send(text: str, files=None):
 def _render_trace(raw: dict):
     """把智能体的内部执行过程展开给用户看"""
     with st.expander("🔍 执行追踪（意图 / 工具 / 反思）"):
-        cols = st.columns(4)
+        cols = st.columns(3)
         cols[0].metric("运行模式", raw.get("mode", "-"))
         cols[1].metric("状态", raw.get("status", "-"))
         cols[2].metric("工具调用数", len(raw.get("actions") or []))
-        cols[3].metric("响应模型", raw.get("model") or "规则引擎")
+        st.caption(f"响应模型：{raw.get('model') or '规则引擎'}")
 
         if raw.get("route_reason"):
             st.caption(f"选路依据：{raw['route_reason']}")
         if raw.get("tried") and len(raw.get("tried") or []) > 1:
-            st.caption(f"降级链：{' → '.join(raw['tried'])}")
+            st.caption(f"尝试顺序：{' → '.join(raw['tried'])}")
 
         if raw.get("intent"):
             st.markdown("**意图解析**")
