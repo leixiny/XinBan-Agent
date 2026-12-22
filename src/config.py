@@ -95,7 +95,7 @@ def save_llm_state(**overrides) -> None:
     LLM_CONFIG.update({k: state[k] for k in LLM_CONFIG if k in state})
 
 
-# 导入时即加载本地保存的配置
+# 导入时即加载本地保存的配置；云端部署则以 Secrets 为准
 load_llm_state()
 
 
@@ -113,6 +113,63 @@ def saved_llm_summary() -> str:
     key = (profile.get("api_key") or LLM_CONFIG.get("api_key") or "").strip()
     masked = f"{key[:3]}••••{key[-4:]}" if len(key) > 8 else "••••"
     return f"{masked} · {profile.get('model')}"
+
+
+def apply_secret_overrides() -> bool:
+    """
+    Streamlit Community Cloud 部署时，从 Secrets 注入模型配置
+
+    Secrets 写法（TOML）：
+        LLM_API_KEY = "sk-xxx"
+        LLM_BASE_URL = "https://api.deepseek.com/v1"
+        LLM_MODEL = "deepseek-chat"
+        # 可选：视觉档
+        VISION_API_KEY = "sk-yyy"
+        VISION_BASE_URL = "https://open.bigmodel.cn/api/paas/v4"
+        VISION_MODEL = "glm-4v-flash"
+    """
+    try:
+        import streamlit as st
+        if not st.runtime.exists():   # 非 Streamlit 运行环境（脚本/测试）直接跳过
+            return False
+        secrets = st.secrets
+        api_key = secrets.get("LLM_API_KEY")
+    except Exception:  # noqa: BLE001  未配置 secrets 或运行环境不支持
+        return False
+
+    if not api_key:
+        return False
+
+    profile = MODEL_PROFILES["fast"]
+    profile["api_key"] = str(api_key).strip()
+    profile["enabled"] = True
+    if secrets.get("LLM_BASE_URL"):
+        profile["base_url"] = str(secrets.get("LLM_BASE_URL")).strip()
+    if secrets.get("LLM_MODEL"):
+        profile["model"] = str(secrets.get("LLM_MODEL")).strip()
+
+    LLM_CONFIG["api_key"] = profile["api_key"]
+    LLM_CONFIG["base_url"] = profile["base_url"]
+    LLM_CONFIG["model"] = profile["model"]
+    LLM_CONFIG["enabled"] = True
+
+    vision_key = secrets.get("VISION_API_KEY")
+    if vision_key:
+        vision_profile = MODEL_PROFILES["vision"]
+        vision_profile["api_key"] = str(vision_key).strip()
+        vision_profile["enabled"] = True
+        vision_profile["vision"] = True
+        if secrets.get("VISION_BASE_URL"):
+            vision_profile["base_url"] = str(secrets.get("VISION_BASE_URL")).strip()
+        if secrets.get("VISION_MODEL"):
+            vision_profile["model"] = str(secrets.get("VISION_MODEL")).strip()
+
+    return True
+
+
+# 云端部署：若配置了 Secrets，则覆盖本地配置（无 Secrets 时自动跳过）
+apply_secret_overrides()
+
 
 # ===== 系统提示词 =====
 SYSTEM_PROMPT = """你是"晓办"，一个专业的个人事务协同智能体。

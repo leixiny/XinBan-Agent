@@ -95,6 +95,28 @@ PYTHONPATH=. python -m streamlit run src/ui/app.py --server.port 8601
 
 需要识别图片时，必须在「三档模型配置 → 看图档」里单独配一个视觉模型的 Key。
 
+## 部署到公网
+
+推荐 Streamlit Community Cloud（免费、固定网址、改了代码自动重新部署）：
+
+1. 用 GitHub 账号登录 https://share.streamlit.io ，New app 选择本仓库
+2. Main file path 填 `src/ui/app.py`
+3. **Python version 选 3.12**（不建议 3.14，部分依赖尚无预编译包）
+4. 在 Advanced settings → Secrets 里填模型配置，部署后自动生效，无需在界面手填：
+
+```toml
+LLM_API_KEY = "sk-xxx"
+LLM_BASE_URL = "https://api.deepseek.com/v1"
+LLM_MODEL = "deepseek-chat"
+
+# 可选：看图档
+VISION_API_KEY = "sk-yyy"
+VISION_BASE_URL = "https://open.bigmodel.cn/api/paas/v4"
+VISION_MODEL = "glm-4v-flash"
+```
+
+之后每次 `git push`，平台都会自动重新部署，改动次数不限。
+
 ## 目录结构
 
 ```
