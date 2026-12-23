@@ -11,6 +11,7 @@ Streamlit 前端 - 晓办 XinBan-Agent
 字段保持英文 snake_case（与数据库一致），展示层做中文映射
 """
 
+import json
 import sys
 from pathlib import Path
 
@@ -26,7 +27,7 @@ import streamlit as st
 from src.agent.attachment import SUPPORTED_EXTS, parse_attachment
 from src.agent.xinban_agent import XinBanAgent
 from src.config import (
-    APP_NAME, APP_VERSION, LLM_CONFIG, MODEL_PROFILES,
+    ADMIN_PASSWORD, APP_NAME, APP_VERSION, LLM_CONFIG, MODEL_PROFILES,
     has_saved_llm_key, save_llm_state, saved_llm_summary,
 )
 from src.db.database import init_db
@@ -382,7 +383,7 @@ with st.sidebar:
     st.divider()
     page = st.radio(
         "功能导航",
-        ["💬 智能助手", "📊 事务看板", "⚠️ 冲突协商", "📈 实验评估", "⚙️ 运行状态"],
+        ["💬 智能助手", "📊 事务看板", "⚠️ 冲突协商", "📈 实验评估", "⚙️ 运行状态", "🔐 管理后台"],
         label_visibility="collapsed",
     )
 
@@ -876,6 +877,123 @@ def render_status():
     st.caption(reminder["summary"])
 
 
+# ==================== 页面 6：管理后台 ====================
+def render_admin():
+    st.title("🔐 管理后台")
+    st.caption(f"数据后端：{agent.db.backend_label}")
+
+    if not st.session_state.get("admin_ok"):
+        st.info("查看历史记录与业务数据需要登录。口令由部署者在 Secrets 中配置。")
+        pwd = st.text_input("管理口令", type="password", key="admin_pwd")
+        if st.button("登录", type="primary"):
+            if pwd and pwd == ADMIN_PASSWORD:
+                st.session_state["admin_ok"] = True
+                st.rerun()
+            else:
+                st.error("口令不正确")
+        st.caption("本地开发默认口令为 `xinban-admin`；云端请设置 Secrets 的 `ADMIN_PASSWORD`。")
+        return
+
+    if st.button("退出登录"):
+        st.session_state["admin_ok"] = False
+        st.session_state.pop("admin_pwd", None)
+        st.rerun()
+
+    db = agent.db
+    stats = db.admin_stats()
+
+    cols = st.columns(6)
+    for col, (table, label) in zip(cols, [
+        ("todos", "待办"), ("calendar_tasks", "日程"), ("expenses", "账单"),
+        ("email_drafts", "邮件"), ("interactions", "交互记录"), ("preference_events", "偏好事件"),
+    ]):
+        col.metric(label, stats.get(table, 0))
+
+    if not db.is_postgres:
+        st.warning(
+            "当前是本地 SQLite，云端重启/休眠后数据会重置。"
+            "在 Secrets 里配置 `DATABASE_URL`（Supabase 连接串）即可自动切到云端持久化。"
+        )
+
+    tab_hist, tab_data, tab_ops = st.tabs(["📜 交互历史", "🗂 业务数据", "🧰 数据维护"])
+
+    # ---------- 交互历史 ----------
+    with tab_hist:
+        c1, c2, c3 = st.columns([2, 1, 1])
+        keyword = c1.text_input("搜索（用户输入或回复内容）", key="admin_kw")
+        only_failed = c2.checkbox("只看失败", key="admin_failed")
+        limit = c3.selectbox("条数", [50, 200, 500, 1000], index=1, key="admin_limit")
+
+        rows = db.get_interactions(limit=limit, keyword=keyword, only_failed=only_failed)
+        if not rows:
+            st.info("没有匹配的记录")
+        else:
+            df = pd.DataFrame(rows)
+            show = df[[c for c in ["id", "created_at", "user_input", "intent", "success", "agent_output"] if c in df.columns]]
+            st.dataframe(to_display(show), width="stretch", hide_index=True)
+            st.caption(f"共 {len(rows)} 条（最新在前）")
+
+            with st.expander("查看某条详情"):
+                rid = st.selectbox("选择记录 ID", [r["id"] for r in rows], key="admin_rid")
+                detail = next((r for r in rows if r["id"] == rid), None)
+                if detail:
+                    st.markdown(f"**用户输入**\n\n{detail.get('user_input')}")
+                    st.markdown(f"**智能体回复**\n\n{detail.get('agent_output')}")
+                    if detail.get("actions"):
+                        st.code(detail["actions"], language="json")
+                    if detail.get("feedback"):
+                        st.caption(f"反思：{detail['feedback']}")
+
+    # ---------- 业务数据 ----------
+    with tab_data:
+        table_labels = {
+            "todos": "待办", "calendar_tasks": "日程", "expenses": "账单",
+            "email_drafts": "邮件草稿", "preference_events": "偏好事件",
+        }
+        picked = st.selectbox("选择数据表", list(table_labels), key="admin_table",
+                              format_func=lambda t: table_labels[t])
+        snapshot = db._query(f"SELECT * FROM {picked} ORDER BY id DESC LIMIT 500")
+        if snapshot:
+            st.dataframe(to_display(pd.DataFrame(snapshot)), width="stretch", hide_index=True)
+        else:
+            st.info("该表暂无数据")
+
+    # ---------- 数据维护 ----------
+    with tab_ops:
+        st.subheader("导出备份")
+        payload = json.dumps(db.export_snapshot(), ensure_ascii=False, indent=2, default=str)
+        st.download_button(
+            "⬇️ 下载全库快照（JSON）", data=payload,
+            file_name=f"xinban_snapshot_{datetime.now().strftime('%Y%m%d_%H%M')}.json",
+            mime="application/json",
+        )
+
+        st.subheader("从快照恢复")
+        uploaded = st.file_uploader("选择快照文件", type=["json"], key="admin_restore")
+        confirm_restore = st.checkbox("我确认：恢复会覆盖现有数据", key="admin_restore_ok")
+        if uploaded and confirm_restore and st.button("执行恢复"):
+            try:
+                written = db.import_snapshot(json.loads(uploaded.getvalue().decode("utf-8")))
+                st.success("恢复完成：" + "、".join(f"{k} {v} 条" for k, v in written.items()))
+                st.rerun()
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"恢复失败：{exc}")
+
+        st.divider()
+        st.subheader("清空数据（谨慎）")
+        clear_target = st.selectbox(
+            "要清空的表", db.ADMIN_TABLES, key="admin_clear_table",
+            format_func=lambda t: {"todos": "待办", "calendar_tasks": "日程", "expenses": "账单",
+                                   "email_drafts": "邮件草稿", "interactions": "交互记录",
+                                   "preference_events": "偏好事件"}.get(t, t),
+        )
+        token = st.text_input("输入“确认清空”以继续", key="admin_clear_token")
+        if st.button("🗑 清空该表") and token == "确认清空":
+            removed = db.clear_table(clear_target)
+            st.success(f"已清空 {removed} 条")
+            st.rerun()
+
+
 # ==================== 路由分发 ====================
 if page == "💬 智能助手":
     render_chat()
@@ -885,5 +1003,7 @@ elif page == "⚠️ 冲突协商":
     render_conflict()
 elif page == "📈 实验评估":
     render_experiment()
+elif page == "🔐 管理后台":
+    render_admin()
 else:
     render_status()

@@ -117,6 +117,33 @@ VISION_MODEL = "glm-4v-flash"
 
 之后每次 `git push`，平台都会自动重新部署，改动次数不限。
 
+## 数据持久化（Supabase）
+
+默认使用本地 SQLite，云端重启/休眠/重新部署会丢失数据。把数据库换成 Supabase 免费 PostgreSQL 即可持久化：
+
+1. 注册 https://supabase.com ，新建一个 Project（区域选 Singapore，密码自己设一个）
+2. 进入 Project → 左下 `Project Settings` → `Database` → 找到 **Connection string** → 选 **Session pooler**
+3. 复制形如 `postgresql://postgres.xxxx:密码@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres` 的连接串
+4. 把它加进 Streamlit Secrets：
+
+```toml
+DATABASE_URL = "postgresql://postgres.xxxx:密码@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres"
+ADMIN_PASSWORD = "你自己设的管理口令"
+```
+
+5. Reboot app。启动时会自动在 Supabase 建表；侧边栏「🔐 管理后台」页顶部会显示 **PostgreSQL（云端持久化）**
+
+> 连接串里如果密码含 `@` `#` 等特殊字符，需要做 URL 编码（`@` → `%40`）。
+> 未配置 `DATABASE_URL` 时自动回退 SQLite，本地开发无需任何数据库服务。
+
+## 管理后台
+
+左侧导航第六项「🔐 管理后台」，口令来自 Secrets 的 `ADMIN_PASSWORD`（本地默认 `xinban-admin`）：
+
+- **交互历史**：按关键词搜索用户输入与回复、只看失败、查看单条详情（含工具调用 JSON 与反思）
+- **业务数据**：浏览待办 / 日程 / 账单 / 邮件草稿 / 偏好事件
+- **数据维护**：导出全库快照（JSON 备份）、从快照恢复、按表清空（需输入确认词）
+
 ## 目录结构
 
 ```

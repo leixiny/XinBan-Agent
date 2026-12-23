@@ -1,27 +1,121 @@
 """
-SQLite 数据库封装
-字段统一使用英文 snake_case，展示层在 UI 里做中文映射（参考经验教训：不要在数据层硬改字段名）
+数据库封装：本地 SQLite / 云端 PostgreSQL（Supabase）双后端
+
+设计要点：
+1. 未配置 DATABASE_URL 时走本地 SQLite，单机开发零依赖
+2. 配置 DATABASE_URL 后走 PostgreSQL，数据落到云端，重启/休眠/重新部署都不丢
+3. 对上层保持一致：SQL 里的 ? 占位符、lastrowid 语义由适配层翻译，DAO 代码无需改动
 """
 
+import re
 import sqlite3
 from pathlib import Path
 from datetime import datetime, date
 from typing import List, Dict, Optional, Any
 from contextlib import contextmanager
 
+import src.config as app_config
 from src.config import get_db_path
+
+try:  # PostgreSQL 驱动为可选依赖，未安装时自动只用 SQLite
+    import psycopg2
+    from psycopg2.extras import RealDictCursor
+except ImportError:  # pragma: no cover
+    psycopg2 = None
+    RealDictCursor = None
+
+
+def _to_pg_sql(sql: str) -> str:
+    """SQLite 写法 → PostgreSQL 写法（占位符与日期函数）"""
+    sql = sql.replace("?", "%s")
+    sql = re.sub(r"\bdate\(\s*(\w+)\s*\)", r"(\1)::date", sql)
+    return sql
+
+
+def _to_pg_ddl(sql: str) -> str:
+    """建表语句的方言转换：自增主键、浮点类型、时间戳默认值"""
+    sql = sql.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
+    sql = sql.replace(" REAL ", " DOUBLE PRECISION ")
+    sql = sql.replace("TEXT DEFAULT CURRENT_TIMESTAMP", "TIMESTAMP DEFAULT CURRENT_TIMESTAMP")
+    return sql
+
+
+class _PGCursor:
+    """模拟 sqlite3.Cursor 的最小接口（fetchall / fetchone / lastrowid）"""
+
+    def __init__(self, cur):
+        self._cur = cur
+        self.lastrowid: Optional[int] = None
+        self._rows: List[Dict[str, Any]] = []
+
+    def execute(self, sql: str, params: tuple = ()) -> "_PGCursor":
+        head = sql.lstrip().upper()
+        if head.startswith("CREATE") or head.startswith("ALTER"):
+            sql = _to_pg_ddl(sql)
+        sql = _to_pg_sql(sql).rstrip().rstrip(";")
+
+        is_insert = head.startswith("INSERT")
+        if is_insert and "RETURNING" not in sql.upper():
+            sql += " RETURNING id"
+
+        self._cur.execute(sql, params)
+        if self._cur.description:
+            self._rows = self._cur.fetchall()
+            if is_insert and self._rows:
+                self.lastrowid = self._rows[0].get("id")
+        return self
+
+    def fetchall(self):
+        return self._rows
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+
+class _PGConnection:
+    """模拟 sqlite3.Connection 的最小接口（execute + 事务由外层控制）"""
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    def execute(self, sql: str, params: tuple = ()) -> _PGCursor:
+        cur = self._conn.cursor(cursor_factory=RealDictCursor)
+        return _PGCursor(cur).execute(sql, params)
 
 
 class Database:
-    """SQLite 数据库管理器"""
+    """数据库管理器（SQLite / PostgreSQL 自适应）"""
 
     def __init__(self, db_path: Optional[Path] = None):
+        dsn = (app_config.DATABASE_URL or "").strip()
+        self.dsn = dsn
+        self.is_postgres = bool(dsn) and psycopg2 is not None
         self.db_path = db_path or get_db_path()
         self._init_schema()
 
+    @property
+    def backend_label(self) -> str:
+        if self.is_postgres:
+            return "PostgreSQL（云端持久化）"
+        if (app_config.DATABASE_URL or "").strip() and psycopg2 is None:
+            return "SQLite（已配置数据库地址但缺少 psycopg2，已降级）"
+        return "SQLite（本地文件）"
+
     @contextmanager
     def _connect(self):
-        """上下文管理器：安全地获取连接"""
+        """上下文管理器：安全地获取连接并提交/回滚"""
+        if self.is_postgres:
+            conn = psycopg2.connect(self.dsn)
+            try:
+                yield _PGConnection(conn)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+            return
+
         conn = sqlite3.connect(str(self.db_path))
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
@@ -38,10 +132,8 @@ class Database:
     def _init_schema(self):
         """初始化数据库表"""
         with self._connect() as conn:
-            c = conn.cursor()
-
             # 日程表（日历）
-            c.execute("""
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS calendar_tasks (
                     id          INTEGER PRIMARY KEY AUTOINCREMENT,
                     title       TEXT NOT NULL,
@@ -57,7 +149,7 @@ class Database:
             """)
 
             # 待办表
-            c.execute("""
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS todos (
                     id           INTEGER PRIMARY KEY AUTOINCREMENT,
                     content      TEXT NOT NULL,
@@ -75,7 +167,7 @@ class Database:
             """)
 
             # 邮件草稿表
-            c.execute("""
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS email_drafts (
                     id          INTEGER PRIMARY KEY AUTOINCREMENT,
                     to_addr     TEXT NOT NULL,
@@ -88,7 +180,7 @@ class Database:
             """)
 
             # 账单表
-            c.execute("""
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS expenses (
                     id          INTEGER PRIMARY KEY AUTOINCREMENT,
                     title       TEXT NOT NULL,
@@ -105,7 +197,7 @@ class Database:
             """)
 
             # 交互记忆表（用于反思）
-            c.execute("""
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS interactions (
                     id          INTEGER PRIMARY KEY AUTOINCREMENT,
                     user_input  TEXT NOT NULL,
@@ -119,7 +211,7 @@ class Database:
             """)
 
             # 偏好学习事件表（记录用户采纳的时段，用于调整排程权重）
-            c.execute("""
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS preference_events (
                     id          INTEGER PRIMARY KEY AUTOINCREMENT,
                     window      TEXT NOT NULL,            -- 上午 / 下午 / 傍晚 / 夜间
@@ -132,8 +224,8 @@ class Database:
 
             # 轻量迁移：老库补上延期计数字段（SQLite 不支持 ADD COLUMN IF NOT EXISTS）
             try:
-                c.execute("ALTER TABLE todos ADD COLUMN postpone_count INTEGER DEFAULT 0")
-            except sqlite3.OperationalError:
+                conn.execute("ALTER TABLE todos ADD COLUMN postpone_count INTEGER DEFAULT 0")
+            except Exception:  # 列已存在：SQLite 与 PG 报错类型不同，统一忽略
                 pass
 
     # ==================== 通用 CRUD 辅助 ====================
@@ -303,10 +395,78 @@ class Database:
         )
 
 
+    # ==================== 管理后台 ====================
+    ADMIN_TABLES = ["calendar_tasks", "todos", "email_drafts",
+                    "expenses", "interactions", "preference_events"]
+
+    def admin_stats(self) -> Dict[str, int]:
+        """各表行数，用于后台概览"""
+        stats = {}
+        for table in self.ADMIN_TABLES:
+            rows = self._query(f"SELECT COUNT(*) AS n FROM {table}")
+            stats[table] = int(rows[0]["n"]) if rows else 0
+        return stats
+
+    def get_interactions(self, limit: int = 200, keyword: str = "",
+                         only_failed: bool = False) -> List[Dict]:
+        """后台用：带关键词与失败筛选的交互历史"""
+        sql = "SELECT * FROM interactions WHERE 1=1"
+        params: List[Any] = []
+        if keyword:
+            sql += " AND (user_input LIKE ? OR agent_output LIKE ?)"
+            params.extend([f"%{keyword}%", f"%{keyword}%"])
+        if only_failed:
+            sql += " AND success = 0"
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(limit)
+        return self._query(sql, tuple(params))
+
+    def export_snapshot(self) -> Dict[str, List[Dict]]:
+        """导出全库快照（JSON 可序列化），用于备份与迁移"""
+        snapshot: Dict[str, List[Dict]] = {}
+        for table in self.ADMIN_TABLES:
+            snapshot[table] = self._query(f"SELECT * FROM {table} ORDER BY id ASC")
+        return snapshot
+
+    def clear_table(self, table: str) -> int:
+        """清空指定表（表白名单校验，防止拼接注入）"""
+        if table not in self.ADMIN_TABLES:
+            raise ValueError(f"不允许操作的表：{table}")
+        before = self.admin_stats().get(table, 0)
+        self._execute(f"DELETE FROM {table}")
+        return before
+
+    def import_snapshot(self, snapshot: Dict[str, List[Dict]]) -> Dict[str, int]:
+        """导入快照（先清空再写入），返回各表写入行数"""
+        written: Dict[str, int] = {}
+        for table, rows in snapshot.items():
+            if table not in self.ADMIN_TABLES or not isinstance(rows, list):
+                continue
+            self.clear_table(table)
+            count = 0
+            for row in rows:
+                cols = [k for k in row if k != "id"]
+                if not cols:
+                    continue
+                placeholders = ", ".join("?" for _ in cols)
+                sql = f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({placeholders})"
+                try:
+                    self._execute(sql, tuple(row[c] for c in cols))
+                    count += 1
+                except Exception:  # noqa: BLE001  单行失败不影响整体
+                    continue
+            written[table] = count
+        return written
+
+
 def init_db():
     """公开入口：初始化数据库"""
     db = Database()
     # 验证表已创建
-    db._query("SELECT name FROM sqlite_master WHERE type='table'")
-    print(f"✅ 数据库初始化完成: {db.db_path}")
+    if db.is_postgres:
+        db._query("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+        print(f"✅ 数据库初始化完成（云端）: {db.backend_label}")
+    else:
+        db._query("SELECT name FROM sqlite_master WHERE type='table'")
+        print(f"✅ 数据库初始化完成: {db.db_path}")
     return db

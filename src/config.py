@@ -29,6 +29,12 @@ LLM_CONFIG = {
 _DB_PATH_ENV = os.getenv("DB_PATH", "./data/xinban.db")
 DB_PATH = Path(_DB_PATH_ENV) if Path(_DB_PATH_ENV).is_absolute() else PROJECT_ROOT / _DB_PATH_ENV
 
+# 云端持久化：配置后走 PostgreSQL（Supabase），未配置则用本地 SQLite
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+
+# 管理后台登录口令（云端从 Secrets 的 ADMIN_PASSWORD 覆盖）
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "xinban-admin")
+
 # ===== 应用信息 =====
 APP_NAME = os.getenv("APP_NAME", "晓办 XinBan-Agent")
 APP_VERSION = os.getenv("APP_VERSION", "0.1.0")
@@ -133,6 +139,12 @@ def apply_secret_overrides() -> bool:
         if not st.runtime.exists():   # 非 Streamlit 运行环境（脚本/测试）直接跳过
             return False
         secrets = st.secrets
+        # 数据与管理口令（与模型 Key 相互独立，缺失不影响）
+        global DATABASE_URL, ADMIN_PASSWORD
+        if secrets.get("DATABASE_URL"):
+            DATABASE_URL = str(secrets.get("DATABASE_URL")).strip()
+        if secrets.get("ADMIN_PASSWORD"):
+            ADMIN_PASSWORD = str(secrets.get("ADMIN_PASSWORD")).strip()
         api_key = secrets.get("LLM_API_KEY")
     except Exception:  # noqa: BLE001  未配置 secrets 或运行环境不支持
         return False
