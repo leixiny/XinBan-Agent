@@ -381,11 +381,23 @@ with st.sidebar:
     c2.metric("邮件草稿", len(overview["drafts"]))
 
     st.divider()
-    page = st.radio(
-        "功能导航",
-        ["💬 智能助手", "📊 事务看板", "⚠️ 冲突协商", "📈 实验评估", "⚙️ 运行状态", "🔐 管理后台"],
+
+    st.caption("想做什么？")
+    pages = ["💬 智能助手", "📊 事务看板", "⚠️ 冲突协商",
+             "📈 实验评估", "⚙️ 运行状态", "🔐 管理后台"]
+    page = st.pills(
+        "功能导航", pages, default=pages[0], selection_mode="single",
         label_visibility="collapsed",
-    )
+    ) or pages[0]
+
+    st.caption({
+        "💬 智能助手": "用大白话交代事情，我负责排期和落地",
+        "📊 事务看板": "待办、日程、账单、邮件都在这儿",
+        "⚠️ 冲突协商": "时间撞了别慌，我给几个更顺的时段",
+        "📈 实验评估": "跑一组用例，看规则和大模型各有什么表现",
+        "⚙️ 运行状态": "模型接没接上、工具都有哪些，一目了然",
+        "🔐 管理后台": "翻历史、导数据，需要口令",
+    }.get(page, ""))
 
     st.divider()
     if st.button("🔄 刷新数据", width="stretch"):
@@ -599,8 +611,8 @@ def render_board():
 def render_conflict():
     st.title("⚠️ 冲突协商")
     st.caption(
-        "多方案权衡：不替用户直接决定，而是给出 2-3 个候选方案，"
-        "分别说明时间偏好 / 截止匹配 / 冲突风险 / 依赖满足，可一键采纳"
+        "不替你拍板。时间撞上了，我先把几个更顺的时段摆出来，"
+        "每个都说明好在哪、要牺牲什么，你看哪个顺眼就用哪个"
     )
 
     tip = st.session_state.pop("negotiation_tip", None)
@@ -644,8 +656,8 @@ def render_conflict():
         return
 
     st.divider()
-    st.subheader("① 原始请求的冲突检测")
-    st.caption(f"请求时段：{data['requested']}")
+    st.subheader("先看原时段行不行")
+    st.caption(f"你原本想排在：{data['requested']}")
     conflicts = data["conflicts"]
     if conflicts:
         st.error(f"与 {len(conflicts)} 个日程冲突")
@@ -656,10 +668,10 @@ def render_conflict():
     else:
         st.success("该时段空闲，无冲突（仍可参考下方更优方案）")
 
-    st.subheader("② 协商方案（多维权衡）")
+    st.subheader("再挑一个更合适的时间")
     plans = data["plans"]
     if not plans:
-        st.warning("附近暂无可排时段，建议扩大时间范围或缩短时长")
+        st.warning("附近暂时排不出空档，试试放宽日期或缩短时长")
         return
 
     weights = agent.preference.get_weights()
@@ -691,7 +703,7 @@ def render_conflict():
                 for t in plan["tradeoffs"]:
                     st.markdown(f"- {t}")
 
-                if st.button(f"✅ 采纳方案 {plan['plan_id']}",
+                if st.button(f"就用这个（{plan['plan_id']}）",
                              key=f"adopt_{plan['plan_id']}", width="stretch"):
                     agent.db.add_calendar_task(
                         title=title or "新安排的事务",
@@ -705,8 +717,8 @@ def render_conflict():
                     )
                     st.session_state["negotiation_tip"] = (
                         "success",
-                        f"已采纳方案 {plan['plan_id']}（{plan['label']}）；"
-                        f"偏好学习已记录「{window}」时段",
+                        f"已经排进你的日程了（{plan['label']}），"
+                        f"顺手记下你偏好「{window}」",
                     )
                     st.session_state.pop("negotiation", None)
                     st.rerun()
