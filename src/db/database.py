@@ -26,17 +26,20 @@ except ImportError:  # pragma: no cover
 
 
 def _to_pg_sql(sql: str) -> str:
-    """SQLite 写法 → PostgreSQL 写法（占位符与日期函数）"""
+    """SQLite 写法 → PostgreSQL 写法（占位符、日期函数、保留字）"""
     sql = sql.replace("?", "%s")
     sql = re.sub(r"\bdate\(\s*(\w+)\s*\)", r"(\1)::date", sql)
+    # window 是 PostgreSQL 保留字，作为列名时必须加双引号
+    sql = sql.replace("preference_events (window,", 'preference_events ("window",')
     return sql
 
 
 def _to_pg_ddl(sql: str) -> str:
-    """建表语句的方言转换：自增主键、浮点类型、时间戳默认值"""
+    """建表语句的方言转换：自增主键、浮点类型、时间戳默认值、保留字列名"""
     sql = sql.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
     sql = sql.replace(" REAL ", " DOUBLE PRECISION ")
     sql = sql.replace("TEXT DEFAULT CURRENT_TIMESTAMP", "TIMESTAMP DEFAULT CURRENT_TIMESTAMP")
+    sql = re.sub(r"\bwindow(\s+)TEXT", r'"window"\1TEXT', sql)
     return sql
 
 
