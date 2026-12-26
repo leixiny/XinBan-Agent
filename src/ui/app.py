@@ -129,6 +129,27 @@ def render_reminder_panel(reminder: dict, compact: bool = True):
 # ==================== 页面配置与状态 ====================
 st.set_page_config(page_title=APP_NAME, page_icon="🧠", layout="wide")
 
+# 仿 IDE 的轻量主题：圆角卡片、留白、低饱和边框
+st.markdown(
+    """
+    <style>
+    #MainMenu, footer {visibility: hidden;}
+    .block-container {padding-top: 1.4rem; padding-bottom: 2.4rem; max-width: 1180px;}
+    .brand {font-size: 1.28rem; font-weight: 700; letter-spacing: -0.02em;}
+    .brand-sub {font-size: .74rem; color: #8a8f98; margin: 2px 0 12px;}
+    .nav-group {font-size: .72rem; font-weight: 600; color: #9aa0a6;
+                letter-spacing: .08em; margin: 16px 0 6px;}
+    div[data-testid="stVerticalBlockBorderWrapper"] {
+        border-radius: 14px; border-color: #ecedef; background: #fff;
+    }
+    button[kind="pills"] {border-radius: 9px; font-size: .86rem;}
+    div[data-testid="stMetricValue"] {font-size: 1.35rem;}
+    section[data-testid="stSidebar"] .block-container {padding-top: .8rem;}
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
 if "agent" not in st.session_state:
     st.session_state.agent = XinBanAgent(db=init_db())
 if "chat_history" not in st.session_state:
@@ -362,17 +383,58 @@ def _llm_connect_form():
         st.rerun()
 
 
+MAIN_PAGES = ["💬 智能助手", "📊 事务看板", "⚠️ 冲突协商", "📈 实验评估"]
+SYS_PAGES = ["⚙️ 运行状态", "🔐 管理后台"]
+PAGE_HINTS = {
+    "💬 智能助手": "用大白话交代事情，我负责排期和落地",
+    "📊 事务看板": "待办、日程、账单、邮件都在这儿",
+    "⚠️ 冲突协商": "时间撞了别慌，我给几个更顺的时段",
+    "📈 实验评估": "跑一组用例，看规则和大模型各有什么表现",
+    "⚙️ 运行状态": "模型接没接上、工具都有哪些，一目了然",
+    "🔐 管理后台": "翻历史、导数据，需要口令",
+}
+
+if "page" not in st.session_state:
+    st.session_state.page = MAIN_PAGES[0]
+
+
+def _nav_item(label: str, active: str) -> None:
+    """侧栏导航项：当前页高亮，点击即切换"""
+    if st.button(
+        label, key=f"nav_{label}", width="stretch",
+        type="primary" if label == active else "secondary",
+    ):
+        st.session_state.page = label
+        st.rerun()
+
+
 with st.sidebar:
-    st.title("🧠 晓办")
-    st.caption(f"个人事务协同智能体 v{APP_VERSION}")
+    st.markdown(
+        f'<div class="brand">🧠 晓办</div>'
+        f'<div class="brand-sub">个人事务协同智能体 · v{APP_VERSION}</div>',
+        unsafe_allow_html=True,
+    )
 
     # ---- 模式控制台（置于最上方）----
     with st.container(border=True):
         st.markdown("**🎛️ 运行模式**")
         render_mode_console()
 
-    st.divider()
+    # ---- 分组导航：主功能 / 系统 ----
+    page = st.session_state.page
 
+    st.markdown('<div class="nav-group">主功能</div>', unsafe_allow_html=True)
+    for _label in MAIN_PAGES:
+        _nav_item(_label, page)
+
+    st.markdown('<div class="nav-group">系统</div>', unsafe_allow_html=True)
+    for _label in SYS_PAGES:
+        _nav_item(_label, page)
+
+    st.caption(PAGE_HINTS.get(page, ""))
+
+    # ---- 数据概览 ----
+    st.markdown('<div class="nav-group">数据概览</div>', unsafe_allow_html=True)
     overview = agent.get_overview()
     c1, c2 = st.columns(2)
     c1.metric("待办", len(overview["pending_todos"]))
@@ -380,26 +442,6 @@ with st.sidebar:
     c1.metric("待报销", len(overview["pending_expenses"]))
     c2.metric("邮件草稿", len(overview["drafts"]))
 
-    st.divider()
-
-    st.caption("想做什么？")
-    pages = ["💬 智能助手", "📊 事务看板", "⚠️ 冲突协商",
-             "📈 实验评估", "⚙️ 运行状态", "🔐 管理后台"]
-    page = st.pills(
-        "功能导航", pages, default=pages[0], selection_mode="single",
-        label_visibility="collapsed",
-    ) or pages[0]
-
-    st.caption({
-        "💬 智能助手": "用大白话交代事情，我负责排期和落地",
-        "📊 事务看板": "待办、日程、账单、邮件都在这儿",
-        "⚠️ 冲突协商": "时间撞了别慌，我给几个更顺的时段",
-        "📈 实验评估": "跑一组用例，看规则和大模型各有什么表现",
-        "⚙️ 运行状态": "模型接没接上、工具都有哪些，一目了然",
-        "🔐 管理后台": "翻历史、导数据，需要口令",
-    }.get(page, ""))
-
-    st.divider()
     if st.button("🔄 刷新数据", width="stretch"):
         st.rerun()
 
